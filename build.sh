@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-VERSION=${1:-0.1.7}
+VERSION=${1:-0.2.0}
 export MACOSX_DEPLOYMENT_TARGET=14.0
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 APP="$ROOT/build/MLX Stack.app"
@@ -22,6 +22,8 @@ swiftc -O -parse-as-library -target "arm64-apple-macosx$MACOSX_DEPLOYMENT_TARGET
   "$ROOT/Sources/ModelManager.swift" \
   "$ROOT/Sources/ToolsView.swift" \
   "$ROOT/Sources/MemoryBudget.swift" \
+  "$ROOT/Sources/StudioModel.swift" \
+  "$ROOT/Sources/StudioView.swift" \
   -o "$BINARY" -framework SwiftUI -framework AppKit
 MINOS=$(vtool -show-build "$BINARY" | awk '/minos/ { print $2; exit }')
 [ "$MINOS" = "$MACOSX_DEPLOYMENT_TARGET" ] || {
