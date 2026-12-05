@@ -28,7 +28,7 @@ struct MLXStackApp {
         retainedDelegate = delegate   // NSApplication.delegate is non-retaining
         app.delegate = delegate
         app.setActivationPolicy(.regular)   // Dock and ⌘Tab presence; no hiding on focus loss
-        app.appearance = NSAppearance(named: .darkAqua)
+        // No forced appearance: the palette in C follows Dark or Light Mode.
         app.run()
     }
 }
@@ -53,12 +53,19 @@ enum PortArg {
 
 @MainActor
 final class AppNavigation: ObservableObject {
-    enum Screen { case models, monitor, tools }
+    enum Screen { case models, monitor, tools, studio }
+    enum ToolsAnchor: Hashable { case token }
     @Published var screen: Screen = .models
     @Published private(set) var hasChosenScreen = false
 
-    func show(_ screen: Screen) {
+    /// The Tools page scrolls to this row when it appears (a deep link from a hint).
+    @Published var toolsAnchor: ToolsAnchor?
+
+    func show(_ screen: Screen) { show(screen, toolsAnchor: nil) }
+
+    func show(_ screen: Screen, toolsAnchor: ToolsAnchor?) {
         self.screen = screen
+        self.toolsAnchor = toolsAnchor
         hasChosenScreen = true
     }
 }
@@ -71,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var apiProcess: Process?
     private let navigation = AppNavigation()
     private lazy var modelManager = ModelManagerModel(port: model.port)
+    private lazy var studio = StudioModel(port: model.port)
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
@@ -85,38 +93,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         keyEquivalent: "q")
         appItem.submenu = appMenu
         menu.addItem(appItem)
+        // The standard Edit menu: Undo, Select All, Cut and Copy reach the
+        // focused text field through the responder chain; Paste goes through
+        // paste(_:) because an image on the clipboard belongs in the Studio.
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)),
-                         keyEquivalent: "c")
-        let pasteItem = NSMenuItem(title: "Paste",
-                                   action: #selector(pasteIntoSearch(_:)),
-                                   keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        let pasteItem = NSMenuItem(title: "Paste", action: #selector(paste(_:)), keyEquivalent: "v")
         pasteItem.target = self
         editMenu.addItem(pasteItem)
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
         menu.addItem(editItem)
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
-        let models = NSMenuItem(title: "Models", action: #selector(showModelManager),
-                                keyEquivalent: "1")
-        models.target = self
-        models.keyEquivalentModifierMask = [.command]
-        windowMenu.addItem(models)
-        let monitor = NSMenuItem(title: "Monitor", action: #selector(showMonitor),
-                                 keyEquivalent: "2")
-        monitor.target = self
-        monitor.keyEquivalentModifierMask = [.command]
-        windowMenu.addItem(monitor)
-        let tools = NSMenuItem(title: "Tools", action: #selector(showTools),
-                               keyEquivalent: "3")
-        tools.target = self
-        tools.keyEquivalentModifierMask = [.command]
-        windowMenu.addItem(tools)
+        // The section picker's order, so ⌘3 is the third tab.
+        let sections: [(String, Selector, String)] = [
+            ("Models", #selector(showModelManager), "1"),
+            ("Monitor", #selector(showMonitor), "2"),
+            ("Studio", #selector(showStudio), "3"),
+            ("Tools", #selector(showTools), "4"),
+        ]
+        for (title, action, key) in sections {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.target = self
+            item.keyEquivalentModifierMask = [.command]
+            windowMenu.addItem(item)
+        }
         windowMenu.addItem(.separator())
         windowMenu.addItem(withTitle: "Minimize",
                            action: #selector(NSWindow.miniaturize(_:)),
                            keyEquivalent: "m")
+        let close = NSMenuItem(title: "Close Window", action: #selector(closeWindow), keyEquivalent: "w")
+        close.target = self
+        windowMenu.addItem(close)
         windowItem.submenu = windowMenu
         menu.addItem(windowItem)
         NSApplication.shared.mainMenu = menu
@@ -125,7 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSLog("MLXStack applicationDidFinishLaunching")
         let host = NSHostingView(rootView: AppRootView(
-            panel: model, manager: modelManager, navigation: navigation))
+            panel: model, manager: modelManager, studio: studio, navigation: navigation))
         host.autoresizingMask = [.width, .height]
 
         let w = NSWindow(
@@ -262,18 +276,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             action: #selector(togglePanel), keyEquivalent: "")
         open.target = self
         menu.addItem(open)
-        let manage = NSMenuItem(title: "Manage models",
-                                action: #selector(showModelManager), keyEquivalent: "")
-        manage.target = self
-        menu.addItem(manage)
         menu.addItem(.separator())
-
-        let title = model.canSwitch ? "Load model" : "Models — terminal stack active"
-        let header = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let status = NSMenuItem(title: menuStatusLine, action: nil, keyEquivalent: "")
+        status.isEnabled = false
+        menu.addItem(status)
+        menu.addItem(.separator())
+        for (title, action) in [("Models", #selector(showModelManager)), ("Monitor", #selector(showMonitor)),
+                                ("Studio", #selector(showStudio)), ("Tools", #selector(showTools))] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let header = NSMenuItem(title: model.canSwitch ? "Load model" : "Model switching is unavailable right now",
+                                action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
-        for name in model.availableModels {
-            let item = NSMenuItem(title: name, action: #selector(selectModel(_:)),
+        let names = model.availableModels
+        for name in names {
+            let item = NSMenuItem(title: menuTitle(name, among: names), action: #selector(selectModel(_:)),
                                   keyEquivalent: "")
             item.target = self
             item.representedObject = name
@@ -281,22 +302,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.isEnabled = model.canSwitch && !model.modelActionInProgress
             menu.addItem(item)
         }
-        if model.availableModels.isEmpty {
+        if names.isEmpty {
             let empty = NSMenuItem(title: "No downloaded models", action: nil,
                                    keyEquivalent: "")
             empty.isEnabled = false
             menu.addItem(empty)
         }
         menu.addItem(.separator())
-        let quit = NSMenuItem(title: "Exit", action: #selector(quit),
+        let quit = NSMenuItem(title: "Quit MLX Stack", action: #selector(quit),
                               keyEquivalent: "")
         quit.target = self
         menu.addItem(quit)
     }
 
-    @objc private func pasteIntoSearch(_ sender: Any?) {
-        guard let text = NSPasteboard.general.string(forType: .string) else { return }
-        modelManager.query = text
+    /// One line in the status menu: what the Mac is doing right now, without
+    /// opening the window.
+    private var menuStatusLine: String {
+        guard !model.offline, let d = model.derived else { return "Backend offline" }
+        let memory = "\(Int((d.memFrac * 100).rounded()))% memory"
+        if let launch = model.launch { return "Loading \(launch.model) · \(launch.title)" }
+        guard d.model != "no model loaded" else { return "No model loaded · \(memory)" }
+        let speed = d.tokMain.cur > 0 ? String(format: "%.1f tok/s", d.tokMain.cur) : "idle"
+        return "\(menuTitle(d.model, among: model.availableModels)) · \(speed) · \(memory)"
+    }
+
+    /// The repo's own name when it is unique ("Qwen3.5-122B-A10B-4bit"); the
+    /// full "org/name" only when two downloaded repos share a name.
+    private func menuTitle(_ id: String, among all: [String]) -> String {
+        let short = id.split(separator: "/").last.map(String.init) ?? id
+        let shared = all.filter { ($0.split(separator: "/").last.map(String.init) ?? $0) == short }.count > 1
+        return shared ? id : short
+    }
+
+    /// ⌘V: text goes to the focused field through the responder chain; an
+    /// image on the clipboard goes to the Studio's references.
+    @objc private func paste(_ sender: Any?) {
+        if let responder = window?.firstResponder, responder.responds(to: #selector(NSText.paste(_:))) {
+            NSApp.sendAction(#selector(NSText.paste(_:)), to: responder, from: sender)
+            return
+        }
+        if navigation.screen == .studio { Task { await studio.paste() } }
+    }
+
+    @objc private func closeWindow() {
+        window?.performClose(nil)
     }
 
     @objc private func showModelManager() {
@@ -311,6 +360,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showTools() {
         navigation.show(.tools)
+        presentWindow()
+    }
+
+    @objc private func showStudio() {
+        navigation.show(.studio)
         presentWindow()
     }
 
@@ -468,6 +522,58 @@ struct Snapshot: Decodable {
         let fraction: Double?
     }
 
+    /// Image generation (MFLUX): the runtime, the worker and its loaded
+    /// model, the running job and the queue — kept apart from the token
+    /// metrics of the text models.
+    struct Images: Decodable {
+        struct Runtime: Decodable {
+            let status: String
+            let ready: Bool
+            let version: String?
+            let stage: String?
+            let error: String?
+            let downloadBytes: Int64?
+            let downloadTotal: Int64?
+        }
+        struct Worker: Decodable {
+            let running: Bool
+            let rssBytes: Int64
+            let exit: String?
+        }
+        struct Loaded: Decodable {
+            let key: String
+            let variant: String?
+            let quantize: Int?
+            let loadSeconds: Double?
+        }
+        struct Job: Decodable {
+            let id: String
+            let model: String
+            let prompt: String?
+            let width: Int?
+            let height: Int?
+            let stage: String?
+            let step: Int?
+            let steps: Int?
+            let elapsed: Double?
+            let secondsPerStep: Double?
+            let eta: Double?
+        }
+        struct Last: Decodable {
+            let width: Int?
+            let height: Int?
+            let timing: ImageJobTiming?
+            let memory: ImageJobMemory?
+        }
+        let runtime: Runtime
+        let worker: Worker
+        let model: Loaded?
+        let job: Job?
+        let queue: [String: Int]?
+        let last: Last?
+        let loadError: String?
+    }
+
     let model: String
     let smallModel: String?
     let launchError: LaunchError?
@@ -490,6 +596,7 @@ struct Snapshot: Decodable {
     let clients: [Client]
     let configBackup: ConfigBackup?
     let logs: [LogLine]
+    let images: Images?
 }
 
 // MARK: - local histories (240 samples, four minutes at one per second)
@@ -586,7 +693,7 @@ struct ActivityCol {
 
 struct CtxCol {
     let barFrac: Double
-    let barSuffix: String             // "] 4.1K/110K"
+    let barSuffix: String             // "4.1K/110K"
     let samples: [Double]
     let scale: Double                 // graph scale, dynamic
     let capacity: Double              // absolute context cap
@@ -627,6 +734,10 @@ struct Derived {
     let topMem: Row?
     let logRows: [Row]
     let errorCount: Int
+    /// The Metal OOM signature: the generation thread dies while the HTTP
+    /// server lives on (the watchdog's restart case).
+    let metalOOM: Bool
+    let images: Snapshot.Images?
 }
 
 /// What the window shows while a model loads. `stage` is empty until the
@@ -1014,7 +1125,7 @@ final class PanelModel: ObservableObject {
         }
         let activeTxt = snap.main.active.map(String.init) ?? "–"
         let ctx = CtxCol(barFrac: min(1, Double(ctxCur) / total),
-                         barSuffix: "] \(tokens(ctxCur))/\(tokens(Int(total)))",
+                         barSuffix: "\(tokens(ctxCur))/\(tokens(Int(total)))",
                          samples: ringCtx.values,
                          scale: dynamicScale(ringCtx.values, minimum: 4096, step: 2048),
                          capacity: total,
@@ -1022,7 +1133,7 @@ final class PanelModel: ObservableObject {
                          footer: "TTFT \(ttft) · uncached \(missed) · active \(activeTxt)")
         let smallScale = dynamicScale(ringCtxS.values, minimum: 4096, step: 2048)
         let ctxSmall = CtxCol(barFrac: min(1, Double(ctxSmallCur) / smallScale),
-                              barSuffix: "] \(tokens(ctxSmallCur))",
+                              barSuffix: "\(tokens(ctxSmallCur))",
                               samples: ringCtxS.values,
                               scale: smallScale,
                               capacity: total,
@@ -1052,16 +1163,16 @@ final class PanelModel: ObservableObject {
         // memory / swap
         let low = snap.memory.available < 10 * 1_073_741_824   // below 10 GB free a Metal eval can OOM
         let memSuffix = low
-            ? String(format: "] %3.0f%%  ⚠ OOM risk: %@ free",
+            ? String(format: "%3.0f%%  ⚠ OOM risk: %@ free",
                      snap.memory.percent, humanBytes(snap.memory.available))
-            : String(format: "] %3.0f%%  %@/%@",
+            : String(format: "%3.0f%%  %@/%@",
                      snap.memory.percent, humanBytes(snap.memory.used),
                      humanBytes(snap.memory.total))
         var swapFrac: Double?
         var swapSuffix: String?
         if let sw = snap.swap, sw.total > 0 {
             swapFrac = sw.percent / 100
-            swapSuffix = String(format: "] %3.0f%%  %@/%@", sw.percent,
+            swapSuffix = String(format: "%3.0f%%  %@/%@", sw.percent,
                                 humanBytes(sw.used), humanBytes(sw.total))
         }
 
@@ -1102,7 +1213,7 @@ final class PanelModel: ObservableObject {
             ctx: ctx,
             ctxSmall: ctxSmall,
             cpuTotal: snap.cpu.total,
-            cpuSuffix: String(format: "] %5.1f%%", snap.cpu.total),
+            cpuSuffix: String(format: "%5.1f%%", snap.cpu.total),
             cpuHist: ringCpu.values,
             cores: snap.cpu.cores,
             clients: snap.clients,
@@ -1116,7 +1227,12 @@ final class PanelModel: ObservableObject {
             swapSuffix: swapSuffix,
             topMem: topMem,
             logRows: logRows,
-            errorCount: errorCount)
+            errorCount: errorCount,
+            metalOOM: snap.logs.contains {
+                $0.error && ($0.text.contains("kIOGPUCommandBufferCallbackErrorOutOfMemory")
+                             || $0.text.contains("generation thread died"))
+            },
+            images: snap.images)
         updateLaunch(snap)
     }
 
@@ -1156,14 +1272,39 @@ final class PanelModel: ObservableObject {
 
 // MARK: - formatting (same shapes as the backend's ui.py)
 
+/// A color that follows the window's appearance: `dark` in Dark Mode, `light` otherwise.
+private func adaptive(_ dark: NSColor, _ light: NSColor) -> Color {
+    Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+    })
+}
+
+/// The whole palette: every color the app draws comes from here, so a
+/// change of appearance restyles every screen at once.
 enum C {
-    static let green = Color(red: 0.30, green: 0.85, blue: 0.45)
-    static let yellow = Color(red: 0.95, green: 0.78, blue: 0.30)
-    static let red = Color(red: 0.96, green: 0.38, blue: 0.34)
-    static let cyan = Color(red: 0.38, green: 0.85, blue: 0.95)
-    static let fg = Color(white: 0.86)
-    static let dim = Color(white: 0.60)
-    static let barBg = Color(white: 0.24)
+    static let green = adaptive(NSColor(red: 0.30, green: 0.85, blue: 0.45, alpha: 1),
+                                NSColor(red: 0.12, green: 0.52, blue: 0.28, alpha: 1))
+    static let yellow = adaptive(NSColor(red: 0.95, green: 0.78, blue: 0.30, alpha: 1),
+                                 NSColor(red: 0.64, green: 0.45, blue: 0.02, alpha: 1))
+    static let red = adaptive(NSColor(red: 0.96, green: 0.38, blue: 0.34, alpha: 1),
+                              NSColor(red: 0.74, green: 0.16, blue: 0.13, alpha: 1))
+    static let cyan = adaptive(NSColor(red: 0.38, green: 0.85, blue: 0.95, alpha: 1),
+                               NSColor(red: 0.03, green: 0.46, blue: 0.62, alpha: 1))
+    static let fg = adaptive(NSColor(white: 0.86, alpha: 1), NSColor(white: 0.12, alpha: 1))
+    static let dim = adaptive(NSColor(white: 0.60, alpha: 1), NSColor(white: 0.40, alpha: 1))
+    static let barBg = adaptive(NSColor(white: 0.24, alpha: 1), NSColor(white: 0.84, alpha: 1))
+    /// Sheets and editors: an opaque surface over the translucent pages.
+    static let surface = adaptive(NSColor(white: 0.055, alpha: 1), NSColor(white: 1, alpha: 1))
+    /// The tint over the desktop material that gives every page its base.
+    static let backdrop = adaptive(NSColor(white: 0, alpha: 0.60), NSColor(white: 1, alpha: 0.55))
+    /// The image canvas: neutral in both appearances so the picture sets the tone.
+    static let canvas = adaptive(NSColor(white: 0, alpha: 0.35), NSColor(white: 1, alpha: 0.55))
+
+    /// A translucent fill: white in Dark Mode, black in Light Mode, so it
+    /// lifts off the base either way. `light` defaults to slightly stronger.
+    static func fill(_ alpha: CGFloat, light: CGFloat? = nil) -> Color {
+        adaptive(NSColor(white: 1, alpha: alpha), NSColor(white: 0, alpha: light ?? alpha + 0.015))
+    }
 }
 
 func heat(_ pct: Double) -> Color {   // green -> yellow -> red
@@ -1183,16 +1324,16 @@ func mono(_ size: CGFloat = 12, _ weight: Font.Weight = .regular) -> Font {
     .system(size: size, weight: weight, design: .monospaced)
 }
 
-/// ui.human_bytes: B/K/M as integers, G with one decimal.
+/// ui.human_bytes with spelled-out units: B/KB/MB as integers, GB with one decimal.
 func humanBytes(_ n: Int64) -> String {
     var v = Double(n)
-    for u in ["B", "K", "M"] {
+    for u in ["B", "KB", "MB"] {
         if v < 1024 {
-            return String(format: "%.0f%@", v, u)
+            return String(format: "%.0f %@", v, u)
         }
         v /= 1024
     }
-    return String(format: "%.1fG", v)
+    return String(format: "%.1f GB", v)
 }
 
 /// Compact token counts: 999 -> "999", 1500 -> "2K", 15000 -> "15.0K".
@@ -1234,22 +1375,29 @@ func lpad(_ s: String, _ n: Int) -> String {
 struct AppRootView: View {
     @ObservedObject var panel: PanelModel
     @ObservedObject var manager: ModelManagerModel
+    @ObservedObject var studio: StudioModel
     @ObservedObject var navigation: AppNavigation
 
     var body: some View {
         Group {
             switch navigation.screen {
             case .models:
-                ModelManagerView(model: manager, panel: panel, navigation: navigation)
+                ModelManagerView(model: manager, panel: panel, studio: studio, navigation: navigation)
             case .monitor:
-                PanelView(model: panel, navigation: navigation)
+                PanelView(model: panel, navigation: navigation, studio: studio)
             case .tools:
-                ToolsView(model: panel, navigation: navigation)
+                ToolsView(model: panel, navigation: navigation, manager: manager)
+            case .studio:
+                StudioView(studio: studio, panel: panel, navigation: navigation)
             }
         }
         .onChange(of: panel.derived?.model) { _, name in
             guard let name, name != "no model loaded", !navigation.hasChosenScreen else { return }
             navigation.screen = .monitor
+        }
+        // at the root: the sheet opens from Models as well as from the Studio
+        .sheet(isPresented: $studio.showImport) {
+            ImportModelSheet(studio: studio)
         }
     }
 }
@@ -1264,29 +1412,84 @@ struct ScreenPicker: View {
         )) {
             Text("Models").tag(AppNavigation.Screen.models)
             Text("Monitor").tag(AppNavigation.Screen.monitor)
+            Text("Studio").tag(AppNavigation.Screen.studio)
             Text("Tools").tag(AppNavigation.Screen.tools)
         }
         .pickerStyle(.segmented)
         .labelsHidden()
-        .frame(width: 230)
+        .frame(width: 290)
         .accessibilityLabel("Application section")
     }
+}
+
+/// The height of the header row every screen shares.
+let pageHeaderHeight: CGFloat = 42
+
+/// The one header row every screen shares. The section picker sits at the
+/// same place on every screen, so switching sections never moves it.
+struct PageHeader<Trailing: View>: View {
+    @ObservedObject var navigation: AppNavigation
+    var title: String? = nil
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ScreenPicker(navigation: navigation)
+            if let title {
+                Text(title).font(.title3.weight(.semibold)).foregroundStyle(C.fg)
+            }
+            Spacer()
+            trailing()
+        }
+        .padding(.horizontal, 16)
+        .frame(height: pageHeaderHeight)
+    }
+}
+
+/// The two jobs the Monitor serves: requests, tokens and context for text
+/// models; a worker, a queue and generation times for image models.
+enum MonitorScope: String {
+    case llm, image
 }
 
 struct PanelView: View {
     @ObservedObject var model: PanelModel
     @ObservedObject var navigation: AppNavigation
+    @ObservedObject var studio: StudioModel
+    /// Explicit choice, consulted only while both or neither kind of model is
+    /// active; otherwise the Monitor follows whatever is actually loaded.
+    @AppStorage("monitorScope") private var manualScope = MonitorScope.llm
+
+    private var textActive: Bool {
+        guard let d = model.derived else { return false }
+        return d.model != "no model loaded" || d.smallModel != nil || model.launch != nil
+    }
+    private var imageActive: Bool {
+        guard let images = model.derived?.images else { return false }
+        return images.model != nil || images.job != nil || images.worker.running
+    }
+    /// nil when both or neither are active: then the user's choice applies.
+    private var automaticScope: MonitorScope? {
+        guard textActive != imageActive else { return nil }
+        return textActive ? .llm : .image
+    }
+    private var scope: MonitorScope { automaticScope ?? manualScope }
+    private var scopeBinding: Binding<MonitorScope> {
+        Binding(get: { scope }, set: { manualScope = $0 })
+    }
 
     var body: some View {
         ZStack {
             VisualEffectBackground()
-            Color.black.opacity(0.55)
+            C.backdrop
             if model.derived != nil, !model.offline {
                 VStack(spacing: 0) {
-                    MonitorHeader(model: model, navigation: navigation)
+                    MonitorHeader(model: model, navigation: navigation, studio: studio,
+                                  scope: scopeBinding, scopeLocked: automaticScope != nil)
                     ScrollViewReader { proxy in
                         ScrollView {
-                            PanelContent(model: model, navigation: navigation,
+                            PanelContent(model: model, navigation: navigation, studio: studio,
+                                         scope: scope,
                                          showLogs: {
                                              model.showLogs = true
                                              proxy.scrollTo("monitor-logs", anchor: .bottom)
@@ -1313,17 +1516,40 @@ struct PanelView: View {
 struct MonitorHeader: View {
     @ObservedObject var model: PanelModel
     @ObservedObject var navigation: AppNavigation
+    @ObservedObject var studio: StudioModel
+    @Binding var scope: MonitorScope
+    /// True while exactly one kind of model is active: the scope then follows
+    /// the load and the picker only explains itself.
+    let scopeLocked: Bool
     private var d: Derived { model.derived! }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                ScreenPicker(navigation: navigation)
-                Spacer()
+        VStack(alignment: .leading, spacing: 0) {
+            PageHeader(navigation: navigation) {
+                Picker("Scope", selection: $scope) {
+                    Text("LLM").tag(MonitorScope.llm)
+                    Text("Image").tag(MonitorScope.image)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 150)
+                .disabled(scopeLocked)
+                .help(scopeLocked
+                      ? "The Monitor follows the loaded model: a text model shows the LLM view, an image model the image view"
+                      : "Choose what to watch while both or neither kind of model is active")
+                .accessibilityLabel("Monitor scope")
                 Text("uptime \(d.uptime)")
                     .font(mono(11))
                     .foregroundStyle(C.dim)
             }
+            if scope == .llm { llmIdentity } else { imageIdentity }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(C.fill(0.2))
+    }
+
+    private var llmIdentity: some View {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 18) {
                 ModelIdentity(role: "Main", name: model.launch?.model ?? d.model,
                               active: d.model != "no model loaded" || model.launch != nil,
@@ -1338,16 +1564,69 @@ struct MonitorHeader: View {
                     ServiceStatusChip(chip: chip)
                 }
                 Spacer()
-                Text("User traffic only")
+                Text("Excludes health checks")
                     .font(mono(10))
                     .foregroundStyle(C.dim)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.black.opacity(0.20))
+        .padding(.horizontal, 16)
+        .padding(.top, 2)
+        .padding(.bottom, 12)
     }
+
+    /// The image path names the worker and the runtime, not the text servers:
+    /// an image user has no use for token endpoints here.
+    private var imageIdentity: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 18) {
+                ModelIdentity(role: "Image worker", name: workerName,
+                              active: workerRunning, activity: workerActivity)
+                ModelIdentity(role: "Runtime", name: runtimeName,
+                              active: d.images?.runtime.ready ?? false, activity: nil)
+            }
+            HStack(spacing: 12) {
+                if let q = d.images?.queue {
+                    Text("\(q["queued"] ?? 0) queued · \(q["completed"] ?? 0) done · \(q["failed"] ?? 0) failed")
+                        .font(mono(10))
+                        .foregroundStyle(C.dim)
+                }
+                Spacer()
+                if workerRunning, d.images?.model != nil, d.images?.job == nil {
+                    Button("Unload worker") { Task { await studio.unload() } }
+                        .controlSize(.small)
+                        .help("Stop the image worker and free its memory")
+                }
+                Button("Open Studio") { navigation.show(.studio) }
+                    .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 2)
+        .padding(.bottom, 12)
+    }
+
+    private var workerRunning: Bool { d.images?.worker.running ?? false }
+    private var workerName: String {
+        guard let images = d.images else { return "not available" }
+        if let loaded = images.model {
+            let variant = loaded.variant.map { " · \($0)" } ?? ""
+            // q0 means "no quantization" (bf16/fp16), not a real q-level.
+            let quant = (loaded.quantize ?? 0) > 0 ? " · q\(loaded.quantize ?? 0)" : ""
+            return "\(loaded.key)\(variant)\(quant)"
+        }
+        return workerRunning ? "running · no model loaded" : "stopped"
+    }
+    private var runtimeName: String {
+        guard let images = d.images else { return "not available" }
+        return images.runtime.ready ? "mflux \(images.runtime.version ?? "?")"
+            : images.runtime.status.replacingOccurrences(of: "_", with: " ")
+    }
+    private var workerActivity: ActivityState {
+        if d.images?.job != nil { return .generating }
+        if d.images?.runtime.status == "installing" { return .loading }
+        return workerRunning ? .idle : .noModel
+    }
+
     private var selectedTok: TokCol {
         model.selectedModel == .small ? (d.tokSmall ?? d.tokMain) : d.tokMain
     }
@@ -1531,56 +1810,81 @@ struct LogRowsView: View {
     }
 }
 
+/// The one state every screen shows while the local backend is out of reach:
+/// the same title, explanation and ways forward wherever the user is.
+struct OfflineCard: View {
+    @ObservedObject var model: PanelModel
+    @ObservedObject var navigation: AppNavigation
+    /// The screen the user is on, named in the title ("Studio is offline").
+    let screen: String
+    /// Whether the card offers the Monitor as the place that shows progress.
+    var offersMonitor = true
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(model.everConnected ? "\(screen) is offline" : "Starting the local backend…")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(C.fg)
+            Text(model.everConnected
+                 ? "MLX Stack will reconnect automatically. Your models and settings are unchanged."
+                 : "The first launch prepares Python dependencies. This can take a few minutes.")
+                .font(.callout)
+                .foregroundStyle(C.dim)
+                .multilineTextAlignment(.center)
+            ProgressView()
+            HStack {
+                if offersMonitor {
+                    Button("Open Monitor") { navigation.show(.monitor) }
+                }
+                Button("Show Log in Finder") { revealLog() }
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: 560)
+        .background(C.fill(0.04), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func revealLog() {
+        let log = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".mlx-stack/logs/mlx-stack.log")
+        NSWorkspace.shared.activateFileViewerSelecting([log])
+    }
+}
+
+/// The app's keyboard map, shown at the foot of every screen.
+struct ShortcutFooter: View {
+    var body: some View {
+        Text("⌘1 Models · ⌘2 Monitor · ⌘3 Studio · ⌘4 Tools · ⌘Q Quit")
+            .font(mono(11))
+            .foregroundStyle(C.dim)
+            .lineLimit(1)
+    }
+}
+
+/// The Monitor while its data is unavailable.
 struct OfflineView: View {
     @ObservedObject var model: PanelModel
     @ObservedObject var navigation: AppNavigation
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                ScreenPicker(navigation: navigation)
-                Spacer()
-                Text("Monitor")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(C.fg)
-            }
+            PageHeader(navigation: navigation, title: "Monitor") { EmptyView() }
             Spacer()
-            VStack(spacing: 12) {
-                Text(model.everConnected ? "Monitor is offline" : "Starting the local backend…")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(C.fg)
-                Text(model.everConnected
-                     ? "MLX Stack will reconnect automatically. Your models and settings are unchanged."
-                     : "The first launch prepares Python dependencies. This can take a few minutes.")
-                    .font(.callout)
-                    .foregroundStyle(C.dim)
-                    .multilineTextAlignment(.center)
-                ProgressView()
-                HStack {
-                    Button("Open Models") { navigation.show(.models) }
-                    Button("Show Log in Finder") {
-                        let log = FileManager.default.homeDirectoryForCurrentUser
-                            .appendingPathComponent(".mlx-stack/logs/mlx-stack.log")
-                        NSWorkspace.shared.activateFileViewerSelecting([log])
-                    }
-                }
-            }
-            .padding(24)
-            .frame(maxWidth: .infinity)
-            .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+            OfflineCard(model: model, navigation: navigation, screen: "Monitor", offersMonitor: false)
+                .frame(maxWidth: .infinity)
             Spacer()
-            Text("⌘1 Models · ⌘2 Monitor · ⌘3 Tools · ⌘Q Quit")
-                .font(mono(11))
-                .foregroundStyle(C.dim)
-                .lineLimit(1)
+            ShortcutFooter()
         }
-        .padding(16)
+        .padding(.bottom, 16)
     }
 }
 
 struct PanelContent: View {
     @ObservedObject var model: PanelModel
     @ObservedObject var navigation: AppNavigation
+    @ObservedObject var studio: StudioModel
+    let scope: MonitorScope
     let showLogs: () -> Void
     private var d: Derived { model.derived! }
 
@@ -1589,23 +1893,26 @@ struct PanelContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            notices
-            if !hasMain && !hasSmall {
-                emptyGeneration
+            if scope == .llm {
+                notices
+                if !hasMain && !hasSmall {
+                    emptyGeneration
+                } else {
+                    performanceSummary
+                    mainCharts
+                }
             } else {
-                performanceSummary
-                mainCharts
-                systemResources
+                ImageMonitorContent(model: model, studio: studio, navigation: navigation)
             }
-            MonitorDisclosure(title: "Logs", isExpanded: $model.showLogs) {
-                LogRowsView(rows: d.logRows, followsTail: false)
-                    .frame(height: 180)
+            SystemResourcesView(model: model, d: d)
+            if scope == .llm {
+                MonitorDisclosure(title: "Logs", isExpanded: $model.showLogs) {
+                    LogRowsView(rows: d.logRows, followsTail: false)
+                        .frame(height: 180)
+                }
+                .id("monitor-logs")
             }
-            .id("monitor-logs")
-            Text("⌘1 Models · ⌘2 Monitor · ⌘3 Tools · ⌘Q Quit")
-                .font(mono(11))
-                .foregroundStyle(C.dim)
-                .lineLimit(1)
+            ShortcutFooter()
         }
     }
 
@@ -1614,7 +1921,10 @@ struct PanelContent: View {
             MonitorNotice(text: "Model launch failed: \(error.reason ?? "exit status \(error.status)"). Review the logs before retrying.",
                           actionTitle: "Review logs", action: showLogs)
         }
-        if d.errorCount > 0 {
+        if d.metalOOM {
+            MonitorNotice(text: "Metal ran out of GPU memory and the generation thread died; the watchdog restarts the model in place. If this repeats, the session is too big for this Mac: lower Max context, set KV cache bits to 4 or 8, or unload the Small model.",
+                          actionTitle: "Review logs", action: showLogs)
+        } else if d.errorCount > 0 {
             MonitorNotice(text: "\(d.errorCount) recent backend errors need attention.",
                           actionTitle: "Review logs", action: showLogs)
         }
@@ -1646,7 +1956,7 @@ struct PanelContent: View {
     private var selectedActivity: ActivityCol { showingSmall ? (d.activitySmall ?? d.activityMain) : d.activityMain }
 
     private var performanceSummary: some View {
-        let contextValue = selectedCtx.barSuffix.replacingOccurrences(of: "] ", with: "")
+        let contextValue = selectedCtx.barSuffix
         let contextDetail = selectedCtx.footer
         return HStack(alignment: .top, spacing: 0) {
             PerformanceSummaryItem(
@@ -1657,7 +1967,7 @@ struct PanelContent: View {
                     : "waiting for a request",
                 footer: selectedTok.avg.map {
                     String(format: "avg %.0f · peak %.0f tok/s while generating", $0, selectedTok.peak)
-                } ?? "no generation yet",
+                },
                 valueColor: selectedTok.cur > 0 ? C.fg : C.dim)
             Rectangle().fill(C.dim.opacity(0.25)).frame(width: 1, height: 64)
             PerformanceSummaryItem(
@@ -1672,18 +1982,18 @@ struct PanelContent: View {
                 title: "Context",
                 value: contextValue,
                 detail: contextDetail,
-                footer: showingSmall ? "Small model context" : "Context window and request latency")
+                footer: contextCapacity)
             Rectangle().fill(C.dim.opacity(0.25)).frame(width: 1, height: 64)
             PerformanceSummaryItem(
                 title: "Memory",
                 value: String(format: "%.0f%%", d.memFrac * 100),
                 detail: d.memoryDetail,
-                footer: d.swapSuffix.map { "Swap \($0.replacingOccurrences(of: "] ", with: ""))" }
+                footer: d.swapSuffix.map { "Swap \($0)" }
                     ?? "Swap not reported",
                 valueColor: d.memLow ? C.red : C.fg)
         }
         .padding(10)
-        .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+        .background(C.fill(0.04), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func requestActivity(_ requests: RequestCol) -> String {
@@ -1694,15 +2004,20 @@ struct PanelContent: View {
         return last + " · " + average
     }
 
+    /// The context window's limits in words: "auto 0–4K · cap 8K".
+    private var contextCapacity: String {
+        "auto 0–\(tokens(Int(selectedCtx.scale))) · cap \(tokens(Int(selectedCtx.capacity)))"
+    }
+
     private var contextHistorySummary: String {
         let values = selectedCtx.samples.filter { $0 >= 0 }
         guard !values.isEmpty else { return "No context history yet" }
         let low = values.min() ?? 0
         let high = values.max() ?? 0
-        if high - low <= max(1, selectedCtx.scale * 0.01) {
-            return "Stable at \(tokens(selectedCtx.current)) · auto 0–\(tokens(Int(selectedCtx.scale))) · cap \(tokens(Int(selectedCtx.capacity)))"
-        }
-        return "Range \(tokens(Int(low)))–\(tokens(Int(high))) · auto 0–\(tokens(Int(selectedCtx.scale))) · cap \(tokens(Int(selectedCtx.capacity)))"
+        let range = high - low <= max(1, selectedCtx.scale * 0.01)
+            ? "Stable at \(tokens(selectedCtx.current))"
+            : "Range \(tokens(Int(low)))–\(tokens(Int(high)))"
+        return range + " · " + contextCapacity
     }
 
     private var modelSelector: some View {
@@ -1759,17 +2074,13 @@ struct PanelContent: View {
                         RateChart(samples: selectedCtx.samples, scale: selectedCtx.scale,
                                   colored: { heat(100 * $0 / max(selectedCtx.capacity, 1)) },
                                   tickLabel: { tokens(Int($0)) },
-                                  summary: selectedCtx.barSuffix.replacingOccurrences(of: "] ", with: ""))
+                                  summary: selectedCtx.barSuffix)
                             .frame(maxHeight: .infinity)
                         TimeAxis()
                         Text(contextHistorySummary)
                             .font(mono(10))
                             .foregroundStyle(C.dim)
                             .lineLimit(1)
-                        Text(selectedCtx.footer)
-                            .font(mono(10))
-                            .foregroundStyle(C.dim)
-                            .lineLimit(2)
                     }
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
@@ -1792,7 +2103,14 @@ struct PanelContent: View {
             + " · \(count) request\(count == 1 ? "" : "s") in \(window)"
     }
 
-    private var systemResources: some View {
+}
+
+/// CPU, memory, swap and processes: shared by the LLM and image scopes.
+private struct SystemResourcesView: View {
+    @ObservedObject var model: PanelModel
+    let d: Derived
+
+    var body: some View {
         Box(" System resources ") {
             HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 7) {
@@ -1861,7 +2179,266 @@ struct PanelContent: View {
 }
 }
 
-private struct MonitorNotice: View {
+/// The image journey on the Monitor: is the worker up, what is it generating,
+/// how long do generations take and how much memory do they peak at. Token,
+/// request and endpoint metrics belong to the LLM scope and never appear here.
+private struct ImageMonitorContent: View {
+    @ObservedObject var model: PanelModel
+    @ObservedObject var studio: StudioModel
+    @ObservedObject var navigation: AppNavigation
+    private var images: Snapshot.Images? { model.derived?.images }
+
+    /// Terminal jobs, newest first, deduplicated between the queue list and
+    /// the on-disk history: successes and failures both belong here.
+    private var recent: [ImageJob] {
+        var byID: [String: ImageJob] = [:]
+        for job in studio.history.map(\.job) + studio.jobs { byID[job.id] = job }
+        return Array(byID.values.filter(\.isTerminal)
+            .sorted { $0.created > $1.created }.prefix(8))
+    }
+    private var lastCompleted: ImageJob? { recent.first { $0.state == "completed" } }
+
+    var body: some View {
+        Group {
+            if let images {
+                if let error = images.loadError {
+                    // The backend sometimes reports only the worker's exit
+                    // code; "load failed: 12" tells the user nothing.
+                    let text = Int(error.trimmingCharacters(in: .whitespaces)) != nil
+                        ? "Image model load failed: the worker exited with code \(error)."
+                        : "Image model load failed: \(error)"
+                    MonitorNotice(text: text,
+                                  actionTitle: "Open Studio") { navigation.show(.studio) }
+                }
+                if let exit = images.worker.exit {
+                    MonitorNotice(text: "The image worker exited: \(exit)",
+                                  actionTitle: "Open Studio") { navigation.show(.studio) }
+                }
+                if images.runtime.status == "not_installed" {
+                    installEmpty
+                } else {
+                    if !images.runtime.ready { runtimeProgress(images) }
+                    if let job = images.job { activeJob(job) }
+                    if images.model == nil, images.job == nil, recent.isEmpty, images.runtime.ready {
+                        noModelEmpty
+                    }
+                    summary
+                    if !recent.isEmpty { recentTable }
+                }
+            } else {
+                installEmpty
+            }
+        }
+    }
+
+    private var installEmpty: some View {
+        Box(" Image generation ") {
+            VStack(spacing: 8) {
+                Text("No image runtime installed")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(C.fg)
+                Text("Studio generates images with MFLUX (about 210 MB). Install the runtime, then download a checkpoint to see generations here.")
+                    .font(.callout)
+                    .foregroundStyle(C.dim)
+                    .multilineTextAlignment(.center)
+                HStack(spacing: 10) {
+                    Button("Install runtime…") { Task { await studio.installRuntime() } }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    Button("Open Studio") { navigation.show(.studio) }
+                        .controlSize(.small)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 18)
+        }
+    }
+
+    private var noModelEmpty: some View {
+        Box(" Image generation ") {
+            VStack(spacing: 8) {
+                Text("No image model loaded")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(C.fg)
+                Text("Load a checkpoint in Studio or from the model catalog to start generating.")
+                    .font(.callout)
+                    .foregroundStyle(C.dim)
+                HStack(spacing: 10) {
+                    Button("Open Studio") { navigation.show(.studio) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    Button("Choose a model") { navigation.show(.models) }
+                        .controlSize(.small)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 18)
+        }
+    }
+
+    private func runtimeProgress(_ images: Snapshot.Images) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "shippingbox").foregroundStyle(C.yellow).accessibilityHidden(true)
+            Text(images.runtime.status == "installing"
+                 ? "Installing the image runtime · \(images.runtime.stage ?? "")"
+                 : (images.runtime.error ?? "Image runtime is not ready"))
+                .font(mono(10)).foregroundStyle(images.runtime.status == "error" ? C.red : C.dim)
+                .lineLimit(2)
+            if let total = images.runtime.downloadTotal, total > 0, let done = images.runtime.downloadBytes {
+                ProgressView(value: Double(done), total: Double(total)).frame(width: 140)
+            }
+            if images.runtime.status == "error" {
+                Button("Repair runtime") { Task { await studio.repairRuntime() } }
+                    .controlSize(.small)
+            }
+        }
+    }
+
+    /// The running job with its real progress and a quick stop, so a runaway
+    /// generation can be cancelled without leaving the Monitor.
+    private func activeJob(_ job: Snapshot.Images.Job) -> some View {
+        Box(" Generating now ") {
+            VStack(alignment: .leading, spacing: 8) {
+                if let prompt = job.prompt, !prompt.isEmpty {
+                    Text(prompt).font(.callout).foregroundStyle(C.fg).lineLimit(2)
+                }
+                HStack(spacing: 16) {
+                    Text(verbatim: "\(job.model) · \(job.width ?? 0)×\(job.height ?? 0)")
+                        .font(mono(11, .semibold)).foregroundStyle(C.fg)
+                    Text(stageName(job.stage)).font(mono(11)).foregroundStyle(C.cyan)
+                    if let steps = job.steps, steps > 0, let step = job.step {
+                        ProgressView(value: Double(step), total: Double(steps)).frame(width: 140)
+                        Text("step \(step)/\(steps)").font(mono(11)).foregroundStyle(C.fg)
+                    }
+                    if let elapsed = job.elapsed, elapsed > 0 {
+                        Text(String(format: "elapsed %.0fs", elapsed)).font(mono(10)).foregroundStyle(C.dim)
+                    }
+                    if let sps = job.secondsPerStep, sps > 0 {
+                        Text(String(format: "%.2f s/step", sps)).font(mono(10)).foregroundStyle(C.dim)
+                    }
+                    if let eta = job.eta, eta > 0 {
+                        Text(String(format: "about %.0fs left", eta)).font(mono(10)).foregroundStyle(C.dim)
+                    }
+                    Spacer()
+                    if let running = studio.running {
+                        Button("Cancel", role: .destructive) { Task { await studio.cancel(running) } }
+                            .controlSize(.small)
+                            .accessibilityLabel("Cancel the running generation")
+                    }
+                }
+            }
+        }
+    }
+
+    private var summary: some View {
+        let queue = images?.queue ?? [:]
+        let worker = images?.worker
+        let peak = lastCompleted?.memory?.peakBytes
+        return HStack(alignment: .top, spacing: 0) {
+            PerformanceSummaryItem(
+                title: "Queue",
+                value: "\((queue["active"] ?? 0) + (queue["queued"] ?? 0))",
+                detail: "\(queue["active"] ?? 0) running · \(queue["queued"] ?? 0) queued",
+                footer: "\(queue["completed"] ?? 0) done · \(queue["failed"] ?? 0) failed")
+            Rectangle().fill(C.dim.opacity(0.25)).frame(width: 1, height: 64)
+            PerformanceSummaryItem(
+                title: "Last generation",
+                value: lastCompleted?.timing?.generationSeconds.map { String(format: "%.1fs", $0) } ?? "—",
+                detail: lastCompleted.map { "\($0.width ?? 0)×\($0.height ?? 0) · \($0.timing?.steps ?? 0) steps" }
+                    ?? "No generations yet",
+                footer: lastCompleted.map { $0.modelName ?? $0.model })
+            Rectangle().fill(C.dim.opacity(0.25)).frame(width: 1, height: 64)
+            PerformanceSummaryItem(
+                title: "Worker memory",
+                value: worker?.running == true ? humanBytes(worker?.rssBytes ?? 0) : "stopped",
+                detail: peak.map { "Last job peak \(humanBytes($0))" } ?? "No generation peak yet",
+                footer: images?.model?.loadSeconds.map { String(format: "Model loaded in %.1fs", $0) }
+                    ?? "No model loaded")
+        }
+        .padding(10)
+        .background(C.fill(0.04), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var recentTable: some View {
+        Box(" Recent generations ") {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 10) {
+                    Text("").frame(width: 14)
+                    Text("Finished").frame(width: 66, alignment: .leading)
+                    Text("Model").frame(width: 220, alignment: .leading)
+                    Text("Size").frame(width: 76, alignment: .trailing)
+                    Text("Steps").frame(width: 44, alignment: .trailing)
+                    Text("Duration").frame(width: 52, alignment: .trailing)
+                    Text("Peak").frame(width: 64, alignment: .trailing)
+                    Spacer()
+                }
+                .font(mono(10))
+                .foregroundStyle(C.dim)
+                .padding(.bottom, 6)
+                ForEach(recent) { job in
+                    HStack(spacing: 10) {
+                        Image(systemName: stateIcon(job.state))
+                            .foregroundStyle(stateColor(job.state))
+                            .frame(width: 14)
+                            .accessibilityLabel(job.state)
+                        Text(Date(timeIntervalSince1970: job.created), style: .time)
+                            .frame(width: 66, alignment: .leading)
+                        Text(job.modelName ?? job.model)
+                            .lineLimit(1).truncationMode(.middle)
+                            .frame(width: 220, alignment: .leading)
+                        Text(verbatim: "\(job.width ?? 0)×\(job.height ?? 0)")
+                            .frame(width: 76, alignment: .trailing)
+                        Text(job.timing?.steps.map(String.init) ?? "—")
+                            .frame(width: 44, alignment: .trailing)
+                        Text(job.timing?.generationSeconds.map { String(format: "%.1fs", $0) } ?? "—")
+                            .frame(width: 52, alignment: .trailing)
+                        Text(job.memory?.peakBytes.map { humanBytes($0) } ?? "—")
+                            .frame(width: 64, alignment: .trailing)
+                        Spacer()
+                    }
+                    .font(mono(10))
+                    .foregroundStyle(C.fg)
+                    .padding(.vertical, 4)
+                    .help(job.error ?? job.title)
+                    .selectableRow("Open this generation in Studio") {
+                        studio.show(job)
+                        navigation.show(.studio)
+                    }
+                }
+            }
+        }
+    }
+
+    private func stateIcon(_ state: String) -> String {
+        switch state {
+        case "completed": return "checkmark.circle.fill"
+        case "cancelled": return "nosign"
+        default: return "xmark.circle.fill"
+        }
+    }
+    private func stateColor(_ state: String) -> Color {
+        switch state {
+        case "completed": return C.green
+        case "cancelled": return C.yellow
+        default: return C.red
+        }
+    }
+
+    private func stageName(_ stage: String?) -> String {
+        switch stage ?? "" {
+        case "loading_model": return "loading model"
+        case "unloading_text_model": return "unloading text model"
+        case "encoding_prompt": return "encoding prompt"
+        case "processing_references": return "processing references"
+        case "generating": return "generating"
+        case "decoding": return "decoding"
+        case "saving": return "saving"
+        default: return stage ?? ""
+        }
+    }
+}
+
+struct MonitorNotice: View {
     let text: String
     let actionTitle: String
     let action: () -> Void
@@ -1887,7 +2464,7 @@ private struct PerformanceSummaryItem: View {
     let title: String
     let value: String
     let detail: String
-    let footer: String
+    let footer: String?
     var valueColor: Color = C.fg
 
     var body: some View {
@@ -1904,10 +2481,12 @@ private struct PerformanceSummaryItem: View {
                 .font(mono(10))
                 .foregroundStyle(C.fg)
                 .lineLimit(2)
-            Text(footer)
-                .font(mono(9))
-                .foregroundStyle(C.dim)
-                .lineLimit(2)
+            if let footer {
+                Text(footer)
+                    .font(mono(10))
+                    .foregroundStyle(C.dim)
+                    .lineLimit(2)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
@@ -1916,7 +2495,8 @@ private struct PerformanceSummaryItem: View {
 }
 
 
-private struct MonitorDisclosure<Content: View>: View {
+/// A titled disclosure used by the Monitor's sections and the Models details.
+struct MonitorDisclosure<Content: View>: View {
     let title: String
     @Binding var isExpanded: Bool
     let content: Content
@@ -1938,7 +2518,7 @@ private struct MonitorDisclosure<Content: View>: View {
 
 // MARK: - terminal primitives
 
-/// label[■■■■■□□□□] suffix.
+/// A label, a horizontal meter and its value: `CPU ▓▓▓░░ 13.9%`.
 struct TermBar: View {
     let label: String
     let frac: Double
@@ -1967,9 +2547,8 @@ struct TermBar: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(label.replacingOccurrences(of: "[", with: "")
-            .trimmingCharacters(in: .whitespaces))
-        .accessibilityValue(suffix.replacingOccurrences(of: "] ", with: ""))
+        .accessibilityLabel(label.trimmingCharacters(in: .whitespaces))
+        .accessibilityValue(suffix)
     }
 }
 
