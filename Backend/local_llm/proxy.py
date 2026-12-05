@@ -23,6 +23,10 @@ MESSAGES_PATH = "/v1/messages"
 CHAT_COMPLETIONS_PATH = "/v1/chat/completions"
 MODELS_PATH = "/v1/models"
 HEALTH_PATHS = ("/health", "/health/liveliness")
+# Images API: relayed to the app's image service (the local API port); it
+# is not a model route and works whether or not a text model is loaded
+IMAGES_PREFIX = "/v1/images"
+IMAGES_UPSTREAM = "/images/openai"
 FORWARDED_HEADERS = ("content-type", "accept", "user-agent")
 
 # OpenAI finish_reason -> Anthropic stop_reason
@@ -469,6 +473,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if path == MODELS_PATH:
             size = self._reply(200, self._model_list())
             return self._access(t0, 200, None, 0, size)
+        if path.startswith(IMAGES_PREFIX):
+            return self._images(None, t0)
         self._relay(None, None, t0)
 
     def do_POST(self):
@@ -478,6 +484,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
             return self._refuse(t0)
         if not self._authorized():
             return self._deny(t0)
+        if self.path.split("?", 1)[0].startswith(IMAGES_PREFIX):
+            return self._images(raw, t0)
         try:
             payload = json.loads(raw)
         except ValueError:
@@ -537,6 +545,63 @@ class ProxyHandler(BaseHTTPRequestHandler):
         payload = (anthropic_error("overloaded_error", message)
                    if self._is_anthropic() else openai_error(message))
         self._access(t0, 503, model, port, self._reply(503, payload))
+
+    def _images(self, body: bytes | None, t0: float) -> None:
+        """Relay an Images API call to the image service behind the local
+        API, streaming the answer (JSON, an image, or SSE progress)."""
+        port = self.server.images_port
+        path = self.path
+        if path.split("?", 1)[0].startswith(IMAGES_PREFIX):
+            path = IMAGES_UPSTREAM + path[len(IMAGES_PREFIX):]
+        model = None
+        try:
+            if isinstance(body, bytes) and body[:1] == b"{":
+                model = json.loads(body).get("model")
+        except ValueError:
+            pass
+        if not port:
+            payload = openai_error("the Images API needs the MLX Stack app (its image"
+                                   " service is not running)")
+            return self._access(t0, 503, model, 0, self._reply(503, payload))
+        try:
+            conn = HTTPConnection(HOST, port, timeout=self.server.upstream_timeout)
+            headers = {"Content-Length": str(len(body) if body is not None else 0)}
+            for name in FORWARDED_HEADERS:
+                if self.headers.get(name):
+                    headers[name] = self.headers[name]
+            if body is None and "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                body = self._body()
+                headers["Content-Length"] = str(len(body))
+            conn.request(self.command, path, body=body, headers=headers)
+            resp = conn.getresponse()
+        except (OSError, HTTPException):
+            payload = openai_error("the MLX Stack image service is not reachable"
+                                   " (the app is not running)")
+            return self._access(t0, 503, model, port, self._reply(503, payload))
+        ctype = resp.getheader("Content-Type", "application/json")
+        size, status = 0, resp.status
+        try:
+            self.send_response(resp.status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", resp.getheader("Cache-Control", "no-store"))
+            if ctype.startswith("text/event-stream"):
+                self.send_header("Connection", "close")   # no length: ends with the socket
+                self.close_connection = True
+                self.end_headers()
+                while chunk := resp.read1(65536):
+                    self.wfile.write(chunk)
+                    size += len(chunk)
+            else:
+                data = resp.read()
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                size = len(data)
+        except (OSError, HTTPException):
+            status = 499 if resp.status == 200 else 502
+        finally:
+            conn.close()
+        self._access(t0, status, model, port, size, stream=True)
 
     def _relay(self, body: bytes | None, model, route, t0: float) -> None:
         port = route[0] if route else self.server.main_port
@@ -644,13 +709,15 @@ class ProxyServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, port: int, routes: dict, api_key: str,
-                 upstream_timeout: float, access):
+                 upstream_timeout: float, access, images_port: int = 0):
         """`routes` comes from build_routes(); `access(line)` receives one
-        access-log line per request."""
+        access-log line per request; `images_port` is the app's local API
+        port, where the Images API lives (0 = no image service)."""
         super().__init__((HOST, port), ProxyHandler)
         self.port = self.server_address[1]
         self.routes = routes
-        self.main_port = routes[LOCAL_ALIAS][0]
+        self.main_port = routes[LOCAL_ALIAS][0] if LOCAL_ALIAS in routes else 0
+        self.images_port = images_port
         self.api_key, self.upstream_timeout = api_key, upstream_timeout
         self.started = int(time.time())
         self.access = access

@@ -257,21 +257,65 @@ def start_proxy(cfg, model: str, small_ok: bool) -> None:
             access_log.write((line + "\n").encode())
             access_log.flush()
 
+    routes = proxy.build_routes(model, cfg.mlx_port, cfg.small_model,
+                                cfg.mlx_small_port if small_ok else 0)
+
+    def bind() -> proxy.ProxyServer:
+        return proxy.ProxyServer(cfg.proxy_port, routes, cfg.api_key,
+                                 cfg.client_timeout, access,
+                                 images_port=cfg.widget_port)
+
     try:
-        server = proxy.ProxyServer(
-            cfg.proxy_port,
-            proxy.build_routes(model, cfg.mlx_port, cfg.small_model,
-                               cfg.mlx_small_port if small_ok else 0),
-            cfg.api_key, cfg.client_timeout, access)
+        server = bind()
     except OSError as exc:
-        raise StartupFailed(
-            f"cannot bind the client proxy to {HOST}:{cfg.proxy_port}"
-            f" ({exc.strerror or exc}) — port busy (PROXY_PORT) or another"
-            " stack is still running") from None
+        # The app keeps a model-less proxy on this port while no stack runs
+        # (for the Images API); ask it to let go, then try once more.
+        if not _release_app_proxy(cfg):
+            raise StartupFailed(
+                f"cannot bind the client proxy to {HOST}:{cfg.proxy_port}"
+                f" ({exc.strerror or exc}) — port busy (PROXY_PORT) or another"
+                " stack is still running") from None
+        try:
+            server = bind()
+        except OSError as exc2:
+            raise StartupFailed(
+                f"cannot bind the client proxy to {HOST}:{cfg.proxy_port}"
+                f" ({exc2.strerror or exc2}) — port busy (PROXY_PORT) or another"
+                " stack is still running") from None
     threading.Thread(target=server.serve_forever, name="client-proxy",
                      daemon=True).start()
     log.info("client proxy: up (openai+anthropic on %s:%d, helper=%s)",
              HOST, cfg.proxy_port, small_ok)
+
+
+def _release_app_proxy(cfg) -> bool:
+    """True when the MLX Stack app's own proxy on the proxy port was asked
+    to release it and the port is free (the app answers within seconds)."""
+    req = urllib.request.Request(
+        f"http://{HOST}:{cfg.widget_port}/images/proxy-release", data=b"{}",
+        headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            if r.status != 200:
+                return False
+    except (OSError, urllib.error.URLError):
+        return False
+    for _ in range(50):           # up to 5 s for the listener to close
+        if not http_ok(f"http://{HOST}:{cfg.proxy_port}/health", timeout=0.2) \
+                and not _port_open(cfg.proxy_port):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _port_open(port: int) -> bool:
+    import socket
+    try:
+        with socket.socket() as s:
+            s.settimeout(0.2)
+            return s.connect_ex((HOST, port)) == 0
+    except OSError:
+        return False
 
 
 def ensure_gsq_runtime() -> None:

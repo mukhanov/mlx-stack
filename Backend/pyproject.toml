@@ -15,6 +15,10 @@ dependencies = [
     # the app's Monitor, sampled once a second: per-core CPU load and
     # per-process CPU time — mach calls the standard library doesn't expose
     "psutil>=5.9",
+    # image uploads are decoded and re-encoded before the MFLUX worker sees
+    # them (format, size, mask convention), and the history needs thumbnails;
+    # the image runtime itself (torch, opencv, …) is installed separately
+    "pillow>=13.0.0",
 ]
 
 [project.scripts]

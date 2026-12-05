@@ -1,0 +1,15 @@
+[project]
+name = "mlx-stack-mflux-runtime"
+version = "0.1.0"
+description = "Pinned MFLUX runtime for MLX Stack: installed lazily, on demand, into its own environment"
+license = "MIT"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # Image generation (FLUX, Qwen-Image, Z-Image, Krea 2, ...) on MLX. Pinned
+    # exactly: the worker adapter is written against this release's Python API
+    # and the model catalog is generated from it (see docs/design/mflux-integration.md).
+    "mflux==0.24.0",
+]
+
+[tool.uv]
+package = false

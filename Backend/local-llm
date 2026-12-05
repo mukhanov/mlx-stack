@@ -31,6 +31,9 @@ fi
 # Model helpers also need uv under Finder's minimal LaunchServices environment.
 PATH="$RESOURCES_DIR/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
+# The runtime lockfiles (runtimes/mflux) live here, not in the installed package.
+MLX_STACK_BACKEND_DIR="$APP_DIR"
+export MLX_STACK_BACKEND_DIR
 
 mkdir -p "$OLLMLX"
 if [ ! -x "$VENV/bin/python" ]; then
@@ -40,18 +43,20 @@ fi
 
 # The app installs a regular, non-editable wheel from the locked dependency
 # set: no Cellar or source checkout path can disappear after an upgrade, and
-# an app release installs the same package versions every time. Hash sources
-# and the lockfile because either can change without changing the other.
+# an app release installs the same package versions every time. Hash sources,
+# the lockfile and this launcher, because any of them can change alone.
 hash=$(
   {
     find "$APP_DIR/local_llm" -type f ! -name '*.pyc' \
       ! -path '*/__pycache__/*' -exec shasum -a 256 {} +
-    shasum -a 256 "$APP_DIR/pyproject.toml" "$APP_DIR/uv.lock"
+    shasum -a 256 "$APP_DIR/pyproject.toml" "$APP_DIR/uv.lock" "$SELF"
   } | sort | shasum -a 256 | cut -d' ' -f1
 )
 if [ "$(cat "$STAMP" 2>/dev/null)" != "$hash" ]; then
+  # uv sees the same name and version at the same path and keeps the installed
+  # files; the stamp says the sources changed, so the package is reinstalled.
   UV_PROJECT_ENVIRONMENT="$VENV" "$UV" sync --project "$APP_DIR" \
-    --locked --no-dev --no-editable
+    --locked --no-dev --no-editable --reinstall-package local-llm
   printf '%s\n' "$hash" > "$STAMP"
 fi
 

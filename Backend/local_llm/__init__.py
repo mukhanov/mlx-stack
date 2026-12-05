@@ -16,6 +16,14 @@ Modules:
   model_catalog, llmfit, models — the catalog and its hardware-fit scoring
   clients      — pi / omp / opencode / Claude Code config writer
   monitor      — telemetry readers for the app's Monitor
+  runtimes     — inference runtimes and the capabilities each can serve
+  image_models — the MFLUX checkpoint catalog (capabilities, licences, pins)
+  mflux_runtime — the lazily installed MFLUX environment (uv, pinned lock)
+  imaging      — image jobs: worker supervisor, queue, memory decisions, storage
+  mflux_worker — the adapter inside the MFLUX environment (run by path, never imported)
+  images_api   — the image API on the local port (/images/…)
+  openai_images — OpenAI Images API request semantics for the proxy routes
+  mcp          — stdio MCP server exposing the image queue to coding agents
   vendor/      — model impls ahead of mlx_lm releases (used only if missing)
 
 Module names are load-bearing: servers are spawned and matched by module
