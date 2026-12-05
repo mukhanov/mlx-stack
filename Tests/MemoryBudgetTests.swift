@@ -110,6 +110,11 @@ expect(close(Double(overflow.weights + overflow.cache + overflow.context
 expect(overflow.free == 0 && overflow.nonLLM > 0,
        "oversubscribed map removes gray space but keeps non-LLM visible")
 
+// A prompt cache of 0 means "no cache", not "no context": the RAM cap rules.
+expect(budget.effectiveContext(requested: 262_144, cacheBytes: 0, bits: 0)
+       == budget.contextLimit(cacheBytes: 0, bits: 0),
+       "zero prompt cache leaves the context to the RAM budget")
+
 if failures > 0 { exit(1) }
 print("All memory budget tests passed")
     }

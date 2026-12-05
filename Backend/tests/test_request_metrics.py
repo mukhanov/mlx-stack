@@ -48,5 +48,23 @@ class RequestMetricsTests(unittest.TestCase):
         self.emit.assert_not_called()
 
 
+class SpeedRecordingTests(unittest.TestCase):
+    def test_real_requests_are_appended_short_ones_are_ignored(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as home:
+            logs = Path(home) / "logs"
+            logs.mkdir()
+            with patch("local_llm.mlxwrap.applog.logs_dir", return_value=logs), \
+                    patch("local_llm.mlxwrap.sys.argv",
+                          ["mlxwrap", "--model", "org/a"]):
+                mlxwrap._record_speed(10, 1.0)      # too short: latency, not speed
+                mlxwrap._record_speed(100, 4.0)     # 25 tok/s
+            rows = (logs.parent / "speeds.jsonl").read_text().splitlines()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(json.loads(rows[0])["decode_tps"], 25.0)
+
+
 if __name__ == "__main__":
     unittest.main()

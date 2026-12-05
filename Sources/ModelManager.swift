@@ -38,7 +38,76 @@ struct ModelInfo: Decodable, Identifiable {
     let helper: Bool
     let fits: Bool?
     let deletedBefore: Bool
-    var hfURL: URL { URL(string: "https://huggingface.co/\(id)")! }
+    /// HF like state (nil = no token / unknown) and the local favorite star.
+    var liked: Bool?
+    var favorite: Bool?
+    /// Fastest real decode on this Mac (speeds.jsonl), beside the estimate.
+    let measuredTps: Double?
+    // image checkpoints (MFLUX) carry their own facts; nil on text models
+    let modality: String?
+    let runtime: String?
+    let capabilities: [String]?
+    let displayName: String?
+    /// Image checkpoints: the catalog's own name ("FLUX.2 klein 4B").
+    let name: String?
+    let license: String?
+    let licenseName: String?
+    let licenseUrl: String?
+    let gated: Bool?
+    let summary: String?
+    let imageLoaded: Bool?
+    let variants: [String]?
+    let mask: Bool?
+    let references: Int?
+    let referencesNote: String?
+    let minRamBytes: Int64?
+    let modelSource: String?
+    let steps: Int?
+    let imageSettings: ImageGenerationSettings?
+    let repo: String?
+    let imageRating: ImageRating?
+
+    var isImage: Bool { modality == "image" }
+    /// What a row is called: the catalog's display name, else its repo id.
+    var title: String { displayName ?? name ?? id }
+    /// "~7 s" per 1024×1024 image, from the rating; nil for upscalers
+    var timePerImage: String? {
+        guard let rating = imageRating, let seconds = rating.estSeconds else { return nil }
+        return seconds < 100 ? String(format: "≈%.0f s", seconds) : String(format: "≈%.0f m", seconds / 60)
+    }
+    var ratingHelp: String {
+        guard let r = imageRating else { return "" }
+        var text = String(format: "Image fit %.0f · quality %.0f · speed %.0f · fit %.0f · needs %.0f GB of %d GB",
+                          r.score, r.quality, r.speed, r.fit, r.mem, r.ramGb)
+        if let seconds = r.estSeconds {
+            text += String(format: " · about %.0f s per 1024×1024 image at %d steps (%@)", seconds, r.steps,
+                           r.measured ? "measured on this Mac" : "estimated from this chip's memory bandwidth")
+        }
+        text += " · " + r.useCase
+        return text
+    }
+    var hfURL: URL { URL(string: "https://huggingface.co/\(repo ?? id)")! }
+    var minRamGB: Int? { minRamBytes.map { Int(($0 + 1024 * 1024 * 1024 - 1) / (1024 * 1024 * 1024)) } }
+    var licenseLabel: String { licenseName ?? license ?? "" }
+    /// "image generation · editing (up to 10 references)" for image rows
+    var capabilityLabel: String {
+        guard let capabilities else { return "" }
+        return capabilities.map { capability in
+            switch capability {
+            case "image_generation": return "generation"
+            case "image_editing": return "editing"
+            case "multi_image_editing": return "multi-reference editing"
+            case "inpainting": return "inpainting"
+            case "upscaling": return "upscaling"
+            case "lora": return "LoRA"
+            case "controlnet": return "ControlNet"
+            case "text_generation": return "text"
+            case "vision_understanding": return "vision"
+            default: return capability.replacingOccurrences(of: "_", with: " ")
+            }
+        }.joined(separator: " · ")
+    }
+
 
     mutating func apply(_ progress: DownloadProgress) {
         downloading = progress.active
@@ -51,15 +120,52 @@ struct ModelInfo: Decodable, Identifiable {
 }
 
 struct ModelCatalogResponse: Decodable {
+    let hasHfToken: Bool?
     let ramGb: Int
     let gpu: String
     let recommended: String
     let smallModel: String
     let downloaded: [ModelInfo]
     let models: [ModelInfo]
+    let images: [ModelInfo]?
+    let imageRuntime: ImageRuntimeStatus?
+    let imageMcp: ImageMcpInfo?
     let hasMore: Bool
     let total: Int
     let error: String?
+}
+
+enum CatalogModality: String, CaseIterable, Identifiable {
+    case all, llm, image
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: return "All"
+        case .llm: return "LLM"
+        case .image: return "Image"
+        }
+    }
+    /// Which catalogs a type shows
+    var showsText: Bool { self == .all || self == .llm }
+    var showsImage: Bool { self == .all || self == .image }
+}
+
+/// The rating of an image checkpoint on this Mac: the same shape as
+/// llmfit's rating for text models, computed by the backend from the
+/// checkpoint's parameters, steps and the memory it needs.
+struct ImageRating: Decodable {
+    let score: Double
+    let quality: Double
+    let speed: Double
+    let fit: Double
+    let steps: Int
+    let params: Double
+    let mem: Double
+    let estSeconds: Double?
+    let measured: Bool
+    let distilled: Bool
+    let useCase: String
+    let ramGb: Int
 }
 
 struct DownloadProgress: Decodable {
@@ -136,9 +242,17 @@ final class ModelManagerModel: ObservableObject {
     @Published private(set) var hasMore = false
     @Published private(set) var total = 0
     @Published private(set) var error: String?
+    /// The banner's close button. A stale message also clears on the next
+    /// successful catalog load (`payload.error` is nil then).
+    func dismissError() { error = nil }
     @Published var sortMode = CatalogSort.fit
     @Published var scope = CatalogScope.community
     @Published var format = CatalogFormat.mlx
+    @Published var modality = CatalogModality.all
+    @Published private(set) var imageModels: [ModelInfo] = []
+    @Published private(set) var imageRuntime: ImageRuntimeStatus?
+    @Published private(set) var hasHfToken = false
+    @Published private(set) var imageMcp: ImageMcpInfo?
     @Published var hoveredModelID: String?
     @Published var query = ""
     @Published var selected: String?
@@ -163,20 +277,37 @@ final class ModelManagerModel: ObservableObject {
     @Published var launchError: String?
     @Published var downloadedHeight = 218.0
     private var splitDragStart: CGFloat?
+    private var splitUserSet = false
     private var resettingFilters = false
 
+    /// Size the Downloaded list to its rows until the user moves the divider,
+    /// never past half of the room both lists share: a long Downloaded list
+    /// must not starve the catalog below it. Whole rows only — a half-clipped
+    /// row at the bottom reads as a rendering bug, not as a scroll hint.
+    func fitDownloaded(rows: Int, totalHeight: CGFloat) {
+        guard !splitUserSet, rows > 0 else { return }
+        let half = max(2 * downloadedRowPitch, (totalHeight - 330) / 2)
+        let wanted = min(CGFloat(rows) * downloadedRowPitch, half)
+        downloadedHeight = max(downloadedRowPitch,
+                               (wanted / downloadedRowPitch).rounded(.down) * downloadedRowPitch)
+    }
+
     func resizeSplit(_ translation: CGFloat, totalHeight: CGFloat) {
+        splitUserSet = true
         if splitDragStart == nil { splitDragStart = downloadedHeight }
         let upper = max(100, totalHeight - 360)
         downloadedHeight = min(upper, max(100, (splitDragStart ?? 218) + translation))
     }
 
     func clampDownloadedHeight(totalHeight: CGFloat) {
-        downloadedHeight = min(downloadedHeight, max(100, totalHeight - 360))
+        downloadedHeight = max(downloadedRowPitch,
+                               min(downloadedHeight, max(100, totalHeight - 360)))
     }
 
     func endSplitDrag() {
         splitDragStart = nil
+        downloadedHeight = max(downloadedRowPitch,
+                               (downloadedHeight / downloadedRowPitch).rounded(.down) * downloadedRowPitch)
     }
 
     func filtersChanged() {
@@ -214,6 +345,7 @@ final class ModelManagerModel: ObservableObject {
         scope = .community
         format = .mlx
         sortMode = .fit
+        modality = .all
         resettingFilters = false
         await reload()
     }
@@ -247,10 +379,61 @@ final class ModelManagerModel: ObservableObject {
         deleting = model
         defer { deleting = nil }
         do {
-            try await post("/delete", model: model)
+            if imageModels.contains(where: { $0.id == model }) {
+                try await request("DELETE", "/images/models/\(model)")
+            } else {
+                try await post("/delete", model: model)
+            }
             await reload()
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    func installImageRuntime() async {
+        do {
+            try await postRaw("/images/runtime/install", [:])
+            startRuntimePolling()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func loadImage(_ item: ModelInfo) async {
+        do {
+            var body: [String: Any] = [:]
+            if let quantize = item.imageSettings?.quantize { body["quantize"] = quantize }
+            if item.imageSettings?.fp16 == true { body["fp16"] = true }
+            try await postRaw("/images/models/\(item.id)/load", body)
+            startRuntimePolling()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func unloadImage() async {
+        do {
+            try await postRaw("/images/models/unload", [:])
+            await reload(background: true)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private var runtimePollTask: Task<Void, Never>?
+
+    /// Poll the catalog while the runtime installs or a model loads.
+    private func startRuntimePolling() {
+        guard runtimePollTask == nil else { return }
+        runtimePollTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                await reload(background: true)
+                let installing = imageRuntime?.ready == false
+                let loading = imageModels.contains { $0.installed && $0.imageLoaded == false }
+                if !installing && !loading { break }
+            }
+            runtimePollTask = nil
         }
     }
 
@@ -260,7 +443,8 @@ final class ModelManagerModel: ObservableObject {
         startingDownloads.insert(model)
         defer { startingDownloads.remove(model) }
         do {
-            try await post("/download", model: model)
+            try await post(item.isImage ? "/images/models/\(model)/download" : "/download",
+                           model: model)
             if let index = models.firstIndex(where: { $0.id == model }) {
                 var local = models.remove(at: index)
                 local.downloading = true
@@ -291,7 +475,11 @@ final class ModelManagerModel: ObservableObject {
 
     func confirmCancelDownload(_ model: String) async {
         do {
-            try await post("/cancel", model: model)
+            if imageModels.contains(where: { $0.id == model }) {
+                try await post("/images/models/\(model)/cancel-download", model: model)
+            } else {
+                try await post("/cancel", model: model)
+            }
             _ = await refreshDownloadProgress()
             await reload(background: true)
         } catch {
@@ -302,10 +490,17 @@ final class ModelManagerModel: ObservableObject {
     private func startDownloadPolling() {
         guard downloadPollTask == nil else { return }
         downloadPollTask = Task {
+            var ticks = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 if Task.isCancelled { break }
+                ticks += 1
                 if await refreshDownloadProgress() { continue }
+                if imageModels.contains(where: { $0.downloading }) {
+                    // image downloads report through the catalog
+                    if ticks % 3 == 0 { await reload(background: true) }
+                    continue
+                }
                 await reload(background: true)
                 break
             }
@@ -366,6 +561,10 @@ final class ModelManagerModel: ObservableObject {
             let payload = try decoder.decode(ModelCatalogResponse.self, from: data)
             guard request == generation else { return }
             downloaded = payload.downloaded
+            imageModels = payload.images ?? []
+            imageRuntime = payload.imageRuntime
+            imageMcp = payload.imageMcp
+            hasHfToken = payload.hasHfToken ?? false
             if !background || !localOnly {
                 models = append ? models + payload.models : payload.models
                 hasMore = payload.hasMore
@@ -421,7 +620,7 @@ final class ModelManagerModel: ObservableObject {
             clampLaunchDraft()
             launchSettingsLoaded = true
         } catch {
-            launchError = error.localizedDescription
+            launchError = "Couldn't load saved settings: \(error.localizedDescription)"
         }
     }
 
@@ -443,6 +642,14 @@ final class ModelManagerModel: ObservableObject {
         guard !savingLaunch, !loadingLaunch, launchSettingsLoaded,
               approveConfigWrites,
               let url = URL(string: "http://127.0.0.1:\(port)/settings") else { return }
+        // effectiveLaunchContext is 0 when the weights plus this prompt cache
+        // leave no room for even a 4K context; posting max_tokens = 0 only
+        // earns a validation error, so say what stands in the way instead.
+        guard effectiveLaunchContext >= 256 else {
+            launchError = "This model does not fit a usable context with the current prompt "
+                + "cache on this Mac. Lower Prompt cache, choose KV cache bits, or free memory."
+            return
+        }
         savingLaunch = true
         defer { savingLaunch = false }
         do {
@@ -468,7 +675,7 @@ final class ModelManagerModel: ObservableObject {
             pendingLaunch = nil
             panel.runModel(item.id, configWriteConsent: true)
         } catch {
-            launchError = error.localizedDescription
+            launchError = "Couldn't save the launch settings: \(error.localizedDescription)"
         }
     }
 
@@ -504,11 +711,49 @@ final class ModelManagerModel: ObservableObject {
     }
 
     private func post(_ path: String, model: String) async throws {
+        try await postRaw(path, ["model": model])
+    }
+
+    private func request(_ method: String, _ path: String) async throws {
+        guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        let (data, response) = try await session.data(for: request)
+        try Self.requireSuccess(response, data: data)
+    }
+
+    func toggleLike(_ item: ModelInfo) async {
+        let target = !(item.liked ?? false)
+        do {
+            try await postRaw("/like", ["model": item.id, "liked": target])
+            updateRow(item.id) { $0.liked = target }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func toggleFavorite(_ item: ModelInfo) async {
+        let target = !(item.favorite ?? false)
+        do {
+            try await postRaw("/favorite", ["model": item.id, "favorite": target])
+            updateRow(item.id) { $0.favorite = target }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func updateRow(_ id: String, _ mutate: (inout ModelInfo) -> Void) {
+        if let i = downloaded.firstIndex(where: { $0.id == id }) { mutate(&downloaded[i]) }
+        if let i = models.firstIndex(where: { $0.id == id }) { mutate(&models[i]) }
+        if let i = imageModels.firstIndex(where: { $0.id == id }) { mutate(&imageModels[i]) }
+    }
+
+    private func postRaw(_ path: String, _ body: [String: Any]) async throws {
         guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { return }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["model": model])
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await session.data(for: request)
         try Self.requireSuccess(response, data: data)
     }
@@ -527,60 +772,185 @@ final class ModelManagerModel: ObservableObject {
 struct ModelManagerView: View {
     @ObservedObject var model: ModelManagerModel
     @ObservedObject var panel: PanelModel
+    @ObservedObject var studio: StudioModel
     @ObservedObject var navigation: AppNavigation
+    /// The bottom details panel remembers whether the user collapsed it.
+    @AppStorage("modelsDetailsExpanded") private var detailsExpanded = true
+    /// Column-header sorting, shared by the Downloaded and catalog tables.
+    @AppStorage("modelsSortColumn") private var sortColumn = ModelSortColumn.score
+    @AppStorage("modelsSortAscending") private var sortAscending = false
 
     private var selectedModel: ModelInfo? {
-        (model.downloaded + model.models).first { $0.id == model.selected }
+        (model.downloaded + model.models + model.imageModels).first { $0.id == model.selected }
+    }
+
+    /// The screen's one confirmation dialog: a model deletion or a download
+    /// cancellation, so the two never compete for the same alert modifier.
+    private var confirmation: Binding<ModelConfirmation?> {
+        Binding(get: {
+            if let item = model.pendingDelete { return .delete(item) }
+            if let item = model.pendingCancel { return .cancelDownload(item) }
+            return nil
+        }, set: { _ in
+            model.pendingDelete = nil
+            model.pendingCancel = nil
+        })
+    }
+
+    /// Gated rows are listed but their Download waits for a token; one hint
+    /// for the whole list instead of the same sentence under every row.
+    private var needsTokenHint: Bool {
+        !model.hasHfToken && visibleCatalog.contains { $0.gated == true && !$0.installed }
+    }
+
+    private var query: String { model.query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func matches(_ item: ModelInfo) -> Bool {
+        query.isEmpty || item.id.localizedCaseInsensitiveContains(query)
+            || item.title.localizedCaseInsensitiveContains(query)
+    }
+
+    private var imageDownloaded: [ModelInfo] {
+        guard model.modality.showsImage else { return [] }
+        return model.imageModels.filter { $0.installed && matches($0) }
+            .sorted { ($0.imageLoaded == true ? 0 : 1, $0.title)
+                < ($1.imageLoaded == true ? 0 : 1, $1.title) }
+    }
+
+    private var imageCatalog: [ModelInfo] {
+        guard model.modality.showsImage else { return [] }
+        return model.imageModels.filter { !$0.installed && matches($0) }
+            .sorted { ($0.fits == true ? 0 : 1, -(($0.imageRating?.score ?? 0) * 1000).rounded(), $0.minRamBytes ?? 0)
+                < ($1.fits == true ? 0 : 1, -(($1.imageRating?.score ?? 0) * 1000).rounded(), $1.minRamBytes ?? 0) }
+    }
+
+    private func sortValue(_ item: ModelInfo) -> Double? {
+        switch sortColumn {
+        case .score: return item.score
+        case .speed: return item.measuredTps ?? item.rating?.tps
+        case .size: return item.sizeBytes > 0 ? Double(item.sizeBytes) : nil
+        case .ram: return item.ramGb
+        case .downloads: return Double(item.downloads)
+        case .model: return nil
+        }
+    }
+
+    /// One comparator for both tables. Missing values sink to the end in
+    /// both directions; favorites stay pinned on top of Downloaded.
+    private func ordered(_ rows: [ModelInfo], pinFavorites: Bool) -> [ModelInfo] {
+        rows.sorted { a, b in
+            if pinFavorites {
+                let af = a.favorite ?? false, bf = b.favorite ?? false
+                if af != bf { return af }
+            }
+            if sortColumn == .model {
+                let order = a.title.localizedCaseInsensitiveCompare(b.title)
+                if order != .orderedSame {
+                    return sortAscending ? order == .orderedAscending : order == .orderedDescending
+                }
+            } else {
+                let av = sortValue(a), bv = sortValue(b)
+                if av != nil || bv != nil {
+                    guard let av else { return false }
+                    guard let bv else { return true }
+                    if av != bv { return sortAscending ? av < bv : av > bv }
+                }
+            }
+            return a.id < b.id
+        }
     }
 
     private var visibleDownloaded: [ModelInfo] {
-        let query = model.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return model.downloaded.filter { query.isEmpty || $0.id.localizedCaseInsensitiveContains(query) }
+        guard model.modality.showsText else { return imageDownloaded }
+        return ordered(model.downloaded.filter { matches($0) } + imageDownloaded,
+                       pinFavorites: true)
+    }
+
+    private var visibleCatalog: [ModelInfo] {
+        guard model.modality.showsText else { return imageCatalog }
+        return ordered(model.models + imageCatalog, pinFavorites: false)
     }
 
     var body: some View {
         GeometryReader { geometry in
             ZStack {
             VisualEffectBackground()
-            Color.black.opacity(0.62)
-            VStack(alignment: .leading, spacing: 12) {
+            C.backdrop
+            VStack(alignment: .leading, spacing: 0) {
                 header
-                controls
-                if let error = model.error {
-                    ErrorBanner(message: error)
+                VStack(alignment: .leading, spacing: 12) {
+                    if !panel.everConnected {
+                        // the same card every screen shows; filters and lists wait
+                        VStack {
+                            Spacer()
+                            OfflineCard(model: panel, navigation: navigation, screen: "Models")
+                            Spacer()
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        if let error = panel.actionError {
+                            ErrorBanner(message: error) { panel.actionError = nil }
+                        }
+                        if let error = model.error {
+                            ErrorBanner(message: error) { model.dismissError() }
+                        }
+                        if model.modality.showsImage, let runtime = model.imageRuntime, !runtime.ready {
+                            ImageRuntimeBanner(runtime: runtime, model: model)
+                        }
+                        if !model.hasLoadedCatalog, model.error == nil,
+                           model.downloaded.isEmpty, model.imageModels.isEmpty, model.models.isEmpty {
+                            // the catalog's first load: say so, instead of empty
+                            // tables and a "no models match" that nothing can fix
+                            VStack(spacing: 10) {
+                                ProgressView()
+                                Text("Loading the model catalog…")
+                                    .font(.callout).foregroundStyle(C.dim)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            controls
+                            downloadedBlock
+                            listSplitter(totalHeight: geometry.size.height)
+                            catalogBlock
+                            ratingBreakdown
+                        }
+                    }
                 }
-                if let error = panel.actionError {
-                    ErrorBanner(message: error) { panel.actionError = nil }
-                }
-                downloadedBlock
-                listSplitter(totalHeight: geometry.size.height)
-                catalogBlock
-                ratingBreakdown
+                .padding(16)
             }
-            .padding(18)
         }
         .frame(width: geometry.size.width, height: geometry.size.height)
-        .onAppear { model.clampDownloadedHeight(totalHeight: geometry.size.height) }
+        .onAppear {
+            model.clampDownloadedHeight(totalHeight: geometry.size.height)
+            model.fitDownloaded(rows: visibleDownloaded.count, totalHeight: geometry.size.height)
+        }
         .onChange(of: geometry.size.height) { _, height in
             model.clampDownloadedHeight(totalHeight: height)
+        }
+        .onChange(of: visibleDownloaded.count) { _, rows in
+            model.fitDownloaded(rows: rows, totalHeight: geometry.size.height)
         }
         .task(id: panel.everConnected) {
             if panel.everConnected { await model.loadInitialIfNeeded() }
         }
-        .alert(item: $model.pendingDelete) { item in
-            Alert(title: Text("Delete downloaded model?"),
-                  message: Text("\(item.id)\n\(item.size) will be removed from disk."
-                      + (item.downloading ? "\nAnother process is still downloading it." : "")),
-                  primaryButton: .destructive(Text("Delete")) {
-                      Task { await model.delete(item.id) }
-                  }, secondaryButton: .cancel())
-        }
-        .alert(item: $model.pendingCancel) { item in
-            Alert(title: Text("Cancel this download?"),
-                  message: Text("The partially downloaded \(item.id) files may be removed. You can start again later from Hugging Face."),
-                  primaryButton: .destructive(Text("Cancel Download")) {
-                      Task { await model.confirmCancelDownload(item.id) }
-                  }, secondaryButton: .cancel(Text("Keep Downloading")))
+        // one presentation: two `.alert(item:)` on the same view shadow each
+        // other, and the delete confirmation never appeared
+        .alert(item: confirmation) { choice in
+            switch choice {
+            case .delete(let item):
+                return Alert(title: Text("Delete downloaded model?"),
+                             message: Text("\(item.id)\n\(humanBytes(item.sizeBytes)) will be removed from disk."
+                                 + (item.downloading ? "\nAnother process is still downloading it." : "")),
+                             primaryButton: .destructive(Text("Delete")) {
+                                 Task { await model.delete(item.id) }
+                             }, secondaryButton: .cancel())
+            case .cancelDownload(let item):
+                return Alert(title: Text("Cancel this download?"),
+                             message: Text("The partially downloaded \(item.id) files may be removed. You can start again later from Hugging Face."),
+                             primaryButton: .destructive(Text("Cancel Download")) {
+                                 Task { await model.confirmCancelDownload(item.id) }
+                             }, secondaryButton: .cancel(Text("Keep Downloading")))
+            }
         }
         .sheet(item: $model.pendingLaunch) { item in
             LaunchParametersView(item: item, model: model, panel: panel)
@@ -589,12 +959,12 @@ struct ModelManagerView: View {
 }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            ScreenPicker(navigation: navigation)
-            Spacer()
-            Text("\(model.gpu) · \(model.ramGb) GB RAM")
-                .font(mono(12))
-                .foregroundStyle(C.dim)
+        PageHeader(navigation: navigation) {
+            if model.ramGb > 0 {
+                Text("\(model.gpu) · \(model.ramGb) GB RAM")
+                    .font(mono(12))
+                    .foregroundStyle(C.dim)
+            }
             Button {
                 Task { await model.reload(refresh: true) }
             } label: {
@@ -611,52 +981,87 @@ struct ModelManagerView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 10) {
-            ZStack(alignment: .trailing) {
-                TextField("Search Hugging Face models", text: $model.query)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 13))
-                    .onSubmit { Task { await model.search(model.query) } }
-                    .accessibilityLabel("Search Hugging Face models")
-                if !model.query.isEmpty {
-                    Button {
-                        model.query = ""
-                        Task { await model.search("") }
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(C.dim)
+        // Two rows that never change shape: switching the type disables the
+        // language-model filters instead of removing them, so nothing jumps,
+        // and the type picker no longer collides with the Format label at
+        // the window's minimum width.
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                ZStack(alignment: .trailing) {
+                    TextField("Search Hugging Face models", text: $model.query)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 13))
+                        .onSubmit { Task { await model.search(model.query) } }
+                        .accessibilityLabel("Search Hugging Face models")
+                    if !model.query.isEmpty {
+                        Button {
+                            model.query = ""
+                            Task { await model.search("") }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(C.dim)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 6)
+                        .help("Clear search")
+                        .accessibilityLabel("Clear model search")
                     }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, 6)
-                    .help("Clear search")
-                    .accessibilityLabel("Clear model search")
                 }
+                .frame(minWidth: 200, maxWidth: .infinity)
+                Button("Search") { Task { await model.search(model.query) } }
+                    .disabled(model.loading)
             }
-            .frame(minWidth: 260, maxWidth: .infinity)
-            Button("Search") { Task { await model.search(model.query) } }
-                .disabled(model.loading)
-            Text("Format").font(.callout).foregroundStyle(C.dim)
-            Picker("Format", selection: $model.format) {
-                ForEach(CatalogFormat.allCases) { Text($0.title).tag($0) }
+            HStack(spacing: 10) {
+                Text("Type").font(.callout).foregroundStyle(C.dim)
+                Picker("Type", selection: $model.modality) {
+                    ForEach(CatalogModality.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityLabel("Model type")
+                Spacer(minLength: 24)
+                // language-model filters: they stay in place and are inert
+                // while a type without language models is selected
+                let textFilters = model.modality.showsText
+                Text("Format").font(.callout).foregroundStyle(C.dim)
+                Picker("Format", selection: $model.format) {
+                    ForEach(CatalogFormat.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 72)
+                .disabled(!textFilters)
+                .help(textFilters ? "Filter by model format" : "Language models only; image models come from a fixed catalog")
+                .onChange(of: model.format) { model.filtersChanged() }
+                Text("Scope").font(.callout).foregroundStyle(C.dim)
+                Picker("Scope", selection: $model.scope) {
+                    ForEach(CatalogScope.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 138)
+                .disabled(!textFilters || model.format == .gguf)
+                .help(textFilters ? "Filter by model publisher" : "Language models only; image models come from a fixed catalog")
+                .onChange(of: model.scope) { model.filtersChanged() }
+                Text("Sort").font(.callout).foregroundStyle(C.dim)
+                Picker("Sort", selection: Binding(
+                    get: { model.sortMode },
+                    set: { mode in
+                        model.sortMode = mode
+                        sortColumn = mode == .dl ? .downloads : .score
+                        sortAscending = false
+                    })) {
+                    ForEach(CatalogSort.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 140)
+                .disabled(!textFilters || (sortColumn != .score && sortColumn != .downloads))
+                .help(!textFilters
+                      ? "Language models only; image models are ranked by score"
+                      : (sortColumn != .score && sortColumn != .downloads)
+                      ? "Sorted by a column header; pick Score or Downloads to use this again"
+                      : "Change the order of the list")
+                .onChange(of: model.sortMode) { model.filtersChanged() }
             }
-            .labelsHidden()
-            .frame(width: 72)
-            .onChange(of: model.format) { model.filtersChanged() }
-            Text("Scope").font(.callout).foregroundStyle(C.dim)
-            Picker("Scope", selection: $model.scope) {
-                ForEach(CatalogScope.allCases) { Text($0.title).tag($0) }
-            }
-            .labelsHidden()
-            .frame(width: 138)
-            .disabled(model.format == .gguf)
-            .onChange(of: model.scope) { model.filtersChanged() }
-            Text("Sort").font(.callout).foregroundStyle(C.dim)
-            Picker("Sort", selection: $model.sortMode) {
-                ForEach(CatalogSort.allCases) { Text($0.title).tag($0) }
-            }
-            .labelsHidden()
-            .frame(width: 140)
-            .onChange(of: model.sortMode) { model.filtersChanged() }
         }
     }
 
@@ -666,19 +1071,31 @@ struct ModelManagerView: View {
                 Text("Downloaded")
                     .font(.headline)
                 Text(model.query.isEmpty
-                     ? "\(visibleDownloaded.count) models · \(humanBytes(visibleDownloaded.reduce(0) { $0 + $1.sizeBytes }))"
-                     : "\(visibleDownloaded.count) of \(model.downloaded.count) models")
+                     ? plural(visibleDownloaded.count, "model") + " · " + humanBytes(visibleDownloaded.reduce(0) { $0 + $1.sizeBytes })
+                     : "\(visibleDownloaded.count) of \(model.downloaded.count + model.imageModels.filter { $0.installed }.count) models")
                     .font(mono(11))
                     .foregroundStyle(C.dim)
             }
-            ModelTableHeader(showActions: true)
+            ModelTableHeader(showActions: true, column: $sortColumn, ascending: $sortAscending)
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(visibleDownloaded) { item in
-                        DownloadedModelRow(item: item, model: model, panel: panel,
-                                           selected: item.id == model.selected,
-                                           onSelect: { model.selected = item.id },
-                                           onDelete: { model.pendingDelete = item })
+                        if item.isImage {
+                            ImageModelRow(item: item, model: model, panel: panel,
+                                          selected: item.id == model.selected,
+                                          onSelect: { model.selected = item.id },
+                                          onStudio: {
+                                              studio.select(item.id)
+                                              navigation.show(.studio)
+                                          },
+                                          onDelete: { model.pendingDelete = item })
+                        } else {
+                            DownloadedModelRow(item: item, model: model, panel: panel,
+                                               navigation: navigation,
+                                               selected: item.id == model.selected,
+                                               onSelect: { model.selected = item.id },
+                                               onDelete: { model.pendingDelete = item })
+                        }
                         Divider().opacity(0.25)
                     }
                     if visibleDownloaded.isEmpty {
@@ -709,7 +1126,7 @@ struct ModelManagerView: View {
 
     private func listSplitter(totalHeight: CGFloat) -> some View {
         ZStack {
-            Rectangle().fill(Color.white.opacity(0.05))
+            Rectangle().fill(C.fill(0.05))
             Image(systemName: "line.3.horizontal")
                 .font(.system(size: 11))
                 .foregroundStyle(C.dim)
@@ -736,34 +1153,52 @@ struct ModelManagerView: View {
 
     private var catalogBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("Hugging Face")
                     .font(.headline)
-                Text(model.hasMore ? "\(model.models.count) loaded" : "\(model.models.count) models")
+                Text(model.hasMore ? "\(visibleCatalog.count) loaded" : plural(visibleCatalog.count, "model"))
                     .font(mono(11))
                     .foregroundStyle(C.dim)
+                if model.loading && model.modality.showsText {
+                    // the list stays readable while llmfit works; scores arrive in place
+                    ProgressView().controlSize(.small)
+                    Text("ranking for this Mac…").font(mono(11)).foregroundStyle(C.dim)
+                }
+                Spacer()
+                if model.modality.showsImage {
+                    Button("Import model…") { studio.showImport = true }
+                        .controlSize(.small)
+                        .help("Register a community fine-tune, an mflux-save output or a local MFLUX checkpoint folder")
+                }
             }
-            ModelTableHeader(showActions: true)
+            if needsTokenHint {
+                HStack(spacing: 8) {
+                    Image(systemName: "lock").accessibilityHidden(true)
+                    Text("Gated models: accept the license on Hugging Face, then save your token in Tools.")
+                    Button("Add token…") { navigation.show(.tools, toolsAnchor: .token) }
+                        .controlSize(.small)
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(C.yellow)
+            }
+            ModelTableHeader(showActions: true, column: $sortColumn, ascending: $sortAscending)
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(model.models) { item in
-                        CatalogModelRow(item: item, model: model, selected: item.id == model.selected)
-                            .onTapGesture { model.selected = item.id }
+                    ForEach(visibleCatalog) { item in
+                        if item.isImage {
+                            ImageCatalogRow(item: item, model: model, selected: item.id == model.selected)
+                                .selectableRow("Show model details") { model.selected = item.id }
+                        } else {
+                            CatalogModelRow(item: item, model: model, navigation: navigation, selected: item.id == model.selected)
+                                .selectableRow("Show model details") { model.selected = item.id }
+                        }
                         Divider().opacity(0.25)
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
-                if !panel.everConnected {
-                    ProgressView("Starting the built-in backend…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color.black.opacity(0.45))
-                } else if model.loading {
-                    ProgressView("Ranking models for this Mac…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color.black.opacity(0.45))
-                } else if model.models.isEmpty {
+                if visibleCatalog.isEmpty {
                     VStack(spacing: 8) {
                         Text("No models match these filters")
                             .font(.callout)
@@ -787,8 +1222,52 @@ struct ModelManagerView: View {
     }
 
     private var ratingBreakdown: some View {
+        MonitorDisclosure(title: "Model details", isExpanded: $detailsExpanded) {
         Group {
-            if let item = selectedModel {
+            if let item = selectedModel, item.isImage {
+                ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(item.title).font(mono(11, .semibold))
+                        if !item.licenseLabel.isEmpty { modelBadge(item.licenseLabel) }
+                        if item.gated == true { modelBadge("license acceptance required", color: C.yellow) }
+                        if item.modelSource == "community" || item.modelSource == "local" { modelBadge(item.modelSource!) }
+                        if let min = item.minRamGB {
+                            Text(item.fits == true ? "needs \(min) GB RAM or more" : "needs \(min) GB RAM — this Mac has \(model.ramGb) GB")
+                                .font(mono(11)).foregroundStyle(item.fits == true ? C.dim : C.red)
+                        }
+                    }
+                    if let rating = item.imageRating {
+                        HStack(spacing: 10) {
+                            Text(String(format: "image fit %.0f", rating.score))
+                                .foregroundStyle(C.cyan)
+                            Text(String(format: "quality %.0f · speed %.0f · fit %.0f", rating.quality, rating.speed, rating.fit))
+                            if let seconds = rating.estSeconds {
+                                Text(String(format: "· %.0f s per 1024² image (%@)", seconds,
+                                            rating.measured ? "measured" : "estimated"))
+                            }
+                            Text(String(format: "· %.0f%% of %d GB · %@", rating.mem, rating.ramGb, rating.useCase))
+                                .foregroundStyle(rating.fit < 1 ? C.red : C.dim)
+                        }
+                        .font(mono(11))
+                        .foregroundStyle(C.dim)
+                        .help("A heuristic from the checkpoint's parameters, steps and the memory it needs; a measured generation replaces the time estimate")
+                    }
+                    if let summary = item.summary {
+                        Text(summary).font(mono(11)).foregroundStyle(C.dim).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Text(item.capabilityLabel + (item.mask == true ? " · masks" : ""))
+                        .font(mono(11)).foregroundStyle(C.dim)
+                    if let references = item.references, references > 0 {
+                        Text("Up to \(references) reference image\(references == 1 ? "" : "s") · \(item.referencesNote ?? "")")
+                            .font(mono(11)).foregroundStyle(C.dim)
+                    }
+                    if let url = URL(string: item.licenseUrl ?? ""), !item.licenseLabel.isEmpty {
+                        Link("License terms", destination: url).font(mono(11))
+                    }
+                }
+                }
+            } else if let item = selectedModel {
                 if let rating = item.rating {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.id)
@@ -815,16 +1294,18 @@ struct ModelManagerView: View {
                         .lineLimit(2)
                 }
             } else {
-                Text("Select a model for its llmfit rating and parameters")
+                Text("Select a model to see its rating and settings")
                     .font(mono(11))
                     .foregroundStyle(C.dim)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-private struct ErrorBanner: View {
+struct ErrorBanner: View {
     let message: String
     var onDismiss: (() -> Void)? = nil
 
@@ -910,7 +1391,7 @@ private struct LaunchGroupBoxStyle: GroupBoxStyle {
             configuration.content
         }
         .padding(12)
-        .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+        .background(C.fill(0.04), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -975,7 +1456,8 @@ private struct LaunchParametersView: View {
     private var cacheRemainingGB: Double {
         let allocatedWeights = model.launchIsLoaded ? 0 : model.launchWeightsBytes
         return (Double(model.launchAvailableBytes) - Double(allocatedWeights)
-               - Double(model.launchDraft.promptCacheBytes)) / 1024 / 1024 / 1024 - kvGB
+                - Double(model.launchMemoryBudget.safetyReserveBytes)
+                - Double(model.launchDraft.promptCacheBytes)) / 1024 / 1024 / 1024 - kvGB
     }
     private var currentRemainingGB: Double { cacheRemainingGB }
     private var sheetWidth: CGFloat { min(640, (NSScreen.main?.visibleFrame.width ?? 800) - 60) }
@@ -1019,6 +1501,12 @@ private struct LaunchParametersView: View {
                     Text(String(format: "Remaining after full cache: %.1f GB", cacheRemainingGB))
                         .font(mono(11))
                         .foregroundStyle(cacheRemainingGB < 0 ? C.red : C.cyan)
+                    if model.maxCacheGB < 0.05 {
+                        Text("No room for a prompt cache at this context: the KV cache already uses the RAM left after weights and the 10% safety reserve. Lower Context or set KV cache bits below to free space for cached prompts.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(C.dim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if currentRemainingGB < 0 {
                         Text(String(format: "Over RAM budget by %.1f GB", -currentRemainingGB))
                             .font(mono(11, .semibold))
@@ -1035,7 +1523,13 @@ private struct LaunchParametersView: View {
                              " · \(humanBytes(Int64($0)))/token"
                          } ?? ""))
                         .font(mono(11))
-                        .foregroundStyle(C.cyan)
+                        .foregroundStyle(model.effectiveLaunchContext < 4096 ? C.yellow : C.cyan)
+                    if model.launchSettingsLoaded, model.effectiveLaunchContext < 4096 {
+                        Text("Not enough memory for the minimum 4K-token context. Lower Prompt cache, choose KV cache bits, or free RAM; the model cannot be loaded as it stands.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(C.yellow)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Text("Budget \(humanBytes(model.launchAvailableBytes))"
                          + " · Reclaimable \(humanBytes(model.launchReclaimableBytes))"
                          + " · Weights \(humanBytes(model.launchWeightsBytes))"
@@ -1162,7 +1656,7 @@ private struct LaunchParametersView: View {
                 .padding(.vertical, 6)
             }
             if let error = model.launchError {
-                ErrorBanner(message: "Couldn't load saved settings. \(error)")
+                ErrorBanner(message: error)
             }
             if model.loadingLaunch {
                 ProgressView("Loading saved settings…")
@@ -1185,32 +1679,73 @@ private struct LaunchParametersView: View {
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.savingLaunch || model.loadingLaunch
-                              || !model.launchSettingsLoaded || !model.approveConfigWrites)
+                              || !model.launchSettingsLoaded || !model.approveConfigWrites
+                              || model.effectiveLaunchContext < 256)
+                    .help(model.effectiveLaunchContext < 256
+                          ? "The model does not fit a usable context with this prompt cache"
+                          : "Save these settings and load the model")
             }
             }
         }
         .scrollContentBackground(.hidden)
         .padding(20)
         .frame(width: sheetWidth, height: sheetHeight)
-        .background(Color(red: 0.055, green: 0.055, blue: 0.06))
-        .environment(\.colorScheme, .dark)
+        .background(C.surface)
         .groupBoxStyle(LaunchGroupBoxStyle())
         .task { await model.loadLaunchSettings(item) }
     }
 }
 
-private let modelActionsWidth: CGFloat = 136
+private let modelActionsWidth: CGFloat = 176
+/// One downloaded row plus its divider. The list height is a whole multiple
+/// of this, so no row is sliced in half at the bottom edge.
+private let downloadedRowPitch: CGFloat = 45
+
+/// The columns the Models tables can be sorted by. `downloads` has no header
+/// button: it is selected through the Sort picker instead.
+enum ModelSortColumn: String {
+    case score, model, speed, size, ram, downloads
+}
 
 private struct ModelTableHeader: View {
     let showActions: Bool
+    @Binding var column: ModelSortColumn
+    @Binding var ascending: Bool
+
+    private func sort(_ key: ModelSortColumn) {
+        if column == key {
+            ascending.toggle()
+        } else {
+            column = key
+            ascending = key == .model   // names ascend; numbers descend
+        }
+    }
+
+    private func label(_ title: String, _ key: ModelSortColumn) -> some View {
+        Button {
+            sort(key)
+        } label: {
+            HStack(spacing: 3) {
+                Text(title)
+                // reserved space: the arrow never shifts the column widths
+                Image(systemName: column == key && ascending ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 7))
+                    .opacity(column == key ? 1 : 0)
+            }
+        }
+        .buttonStyle(.plain)
+        .help("Sort by \(title.lowercased())")
+        .accessibilityLabel("Sort by \(title)")
+        .accessibilityValue(column == key ? (ascending ? "ascending" : "descending") : "not sorted")
+    }
 
     var body: some View {
         HStack(spacing: 12) {
-            Text("Score").frame(width: 44, alignment: .leading)
-            Text("Model").frame(maxWidth: .infinity, alignment: .leading)
-            Text("Est. tok/s").frame(width: 70, alignment: .trailing)
-            Text("Size").frame(width: 58, alignment: .trailing)
-            Text("RAM").frame(width: 68, alignment: .trailing)
+            label("Score", .score).frame(width: 44, alignment: .leading)
+            label("Model", .model).frame(maxWidth: .infinity, alignment: .leading)
+            label("Speed", .speed).frame(width: 92, alignment: .trailing)
+            label("Size", .size).frame(width: 74, alignment: .trailing)
+            label("RAM", .ram).frame(width: 68, alignment: .trailing)
             if showActions {
                 Text("Actions").frame(width: modelActionsWidth, alignment: .trailing)
             }
@@ -1218,6 +1753,57 @@ private struct ModelTableHeader: View {
         .font(mono(10, .semibold))
         .foregroundStyle(C.dim)
         .padding(.horizontal, 6)
+    }
+}
+
+/// HF like, toggled from a row. Without a token the button leads to the
+/// token field in Tools instead of failing.
+private struct LikeButton: View {
+    @ObservedObject var model: ModelManagerModel
+    @ObservedObject var navigation: AppNavigation
+    let item: ModelInfo
+    private var liked: Bool { item.liked ?? false }
+
+    var body: some View {
+        Button {
+            if model.hasHfToken {
+                Task { await model.toggleLike(item) }
+            } else {
+                navigation.show(.tools, toolsAnchor: .token)
+            }
+        } label: {
+            Image(systemName: liked ? "heart.fill" : "heart")
+                .foregroundStyle(liked ? C.red : C.dim)
+                .frame(width: 16)
+        }
+        .buttonStyle(.plain)
+        .controlSize(.small)
+        .help(model.hasHfToken
+              ? (liked ? "Unlike \(item.id) on Hugging Face" : "Like \(item.id) on Hugging Face")
+              : "Add a Hugging Face token in Tools to like models")
+        .accessibilityLabel(liked ? "Unlike \(item.id)" : "Like \(item.id)")
+    }
+}
+
+/// Local favorite: pins the model to the top of the Downloaded list.
+private struct FavoriteButton: View {
+    @ObservedObject var model: ModelManagerModel
+    let item: ModelInfo
+    private var favorite: Bool { item.favorite ?? false }
+
+    var body: some View {
+        Button {
+            Task { await model.toggleFavorite(item) }
+        } label: {
+            Image(systemName: favorite ? "star.fill" : "star")
+                .foregroundStyle(favorite ? C.yellow : C.dim)
+                .frame(width: 16)
+        }
+        .buttonStyle(.plain)
+        .controlSize(.small)
+        .help(favorite ? "Remove from favorites" : "Favorite: pin to the top of Downloaded")
+        .accessibilityLabel(favorite ? "Remove \(item.id) from favorites"
+                                     : "Add \(item.id) to favorites")
     }
 }
 
@@ -1278,20 +1864,32 @@ private struct ModelDataColumns: View {
                     .help(metadata)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(item.rating.map { String(format: "%.1f", $0.tps) } ?? "—")
-                .frame(width: 70, alignment: .trailing)
-                .accessibilityLabel(item.rating.map {
-                    "Estimated \($0.tps) tokens per second"
-                } ?? "Token speed unavailable")
             VStack(alignment: .trailing, spacing: 2) {
-                Text(item.size.isEmpty ? "—" : item.size)
+                if let measured = item.measuredTps {
+                    Text(String(format: "%.1f tok/s", measured))
+                    Text("measured max")
+                        .font(.system(size: 9))
+                        .foregroundStyle(C.green)
+                } else {
+                    Text(item.rating.map { String(format: "%.1f tok/s", $0.tps) } ?? "—")
+                }
+            }
+            .frame(width: 92, alignment: .trailing)
+            .help(speedHelp(item))
+            .accessibilityLabel(item.measuredTps.map {
+                "Measured maximum \(String(format: "%.1f", $0)) tokens per second"
+            } ?? item.rating.map {
+                "Estimated \($0.tps) tokens per second"
+            } ?? "Token speed unavailable")
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(item.size.isEmpty ? "—" : humanBytes(item.sizeBytes))
                 if item.installed {
                     Text("on disk")
                         .font(.system(size: 9))
                         .foregroundStyle(C.dim)
                 }
             }
-            .frame(width: 58, alignment: .trailing)
+            .frame(width: 74, alignment: .trailing)
             VStack(alignment: .trailing, spacing: 2) {
                 Text(ramLabel(item))
                     .foregroundStyle(item.fits == false ? C.red : C.fg)
@@ -1353,6 +1951,7 @@ private struct DownloadedModelRow: View {
     let item: ModelInfo
     @ObservedObject var model: ModelManagerModel
     @ObservedObject var panel: PanelModel
+    @ObservedObject var navigation: AppNavigation
     let selected: Bool
     let onSelect: () -> Void
     let onDelete: () -> Void
@@ -1400,6 +1999,8 @@ private struct DownloadedModelRow: View {
                             .help(active ? "Stop this model" : "Review settings before loading \(item.id)")
                             .accessibilityLabel(active ? "Unload \(item.id)" : "Load \(item.id)")
                         }
+                        LikeButton(model: model, navigation: navigation, item: item)
+                        FavoriteButton(model: model, item: item)
                         Button(role: .destructive, action: onDelete) {
                             Label("Delete", systemImage: "trash")
                                 .labelStyle(.iconOnly)
@@ -1430,17 +2031,240 @@ private struct DownloadedModelRow: View {
         }
         .padding(.vertical, 7)
         .padding(.horizontal, 6)
+        .frame(height: (item.downloading || loading || panel.loadError?.model == item.id)
+               ? nil : downloadedRowPitch - 1)
         .background(loaded ? C.green.opacity(0.14)
-                    : selected ? Color.white.opacity(0.08) : .clear)
+                    : selected ? C.fill(0.08) : .clear)
+        .selectableRow("Show model details", action: onSelect)
+    }
+}
+
+/// The MFLUX runtime is not installed: offer to install it.
+struct ImageRuntimeBanner: View {
+    let runtime: ImageRuntimeStatus
+    @ObservedObject var model: ModelManagerModel
+
+    private var status: String {
+        switch runtime.status {
+        case "installing":
+            if let total = runtime.downloadTotal, total > 0, let done = runtime.downloadBytes {
+                return "Installing the image runtime · \(humanBytes(done))/\(humanBytes(total))"
+            }
+            return "Installing the image runtime · \(runtime.stage ?? "preparing")"
+        case "error": return runtime.error ?? "The image runtime could not be installed"
+        default: return "Image models need the MFLUX runtime (about 210 MB download, installed once)."
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: runtime.status == "error" ? "exclamationmark.triangle.fill" : "shippingbox")
+                .foregroundStyle(runtime.status == "error" ? C.red : C.cyan)
+                .accessibilityHidden(true)
+            Text(status).font(.callout).foregroundStyle(C.fg).lineLimit(2)
+            if runtime.status == "installing", let total = runtime.downloadTotal, total > 0,
+               let done = runtime.downloadBytes {
+                ProgressView(value: Double(done), total: Double(total)).frame(width: 160)
+            }
+            Spacer()
+            if runtime.status == "error" {
+                Button("Repair") { Task { await model.installImageRuntime() } }
+            } else if runtime.status != "installing" {
+                Button("Install image runtime") { Task { await model.installImageRuntime() } }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(10)
+        .background(C.fill(0.04), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// A downloaded image checkpoint: load/unload, open in Studio, delete.
+private struct ImageModelRow: View {
+    let item: ModelInfo
+    @ObservedObject var model: ModelManagerModel
+    @ObservedObject var panel: PanelModel
+    let selected: Bool
+    let onSelect: () -> Void
+    let onStudio: () -> Void
+    let onDelete: () -> Void
+
+    private var loaded: Bool { item.imageLoaded == true }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                ImageDataColumns(item: item, model: model)
+                HStack(spacing: 6) {
+                    Button(action: onStudio) {
+                        Image(systemName: "wand.and.stars").frame(width: 16)
+                    }
+                    .controlSize(.small)
+                    .help("Open this model in the Studio")
+                    .accessibilityLabel("Open \(item.title) in the Studio")
+                    if loaded {
+                        Button("Unload") { Task { await model.unloadImage() } }
+                            .controlSize(.small)
+                    } else {
+                        Button("Load") { Task { await model.loadImage(item) } }
+                            .controlSize(.small)
+                            .help("Load the model into the image worker")
+                    }
+                    Button(role: .destructive, action: onDelete) {
+                        Label("Delete", systemImage: "trash").labelStyle(.iconOnly)
+                    }
+                    .controlSize(.small)
+                    .disabled(loaded || model.deleting != nil)
+                    .help("Delete the downloaded checkpoint files")
+                    .accessibilityLabel("Delete \(item.title) from disk")
+                }
+                .controlSize(.small)
+                .frame(width: modelActionsWidth, alignment: .trailing)
+            }
+        }
+        .padding(.vertical, 7)
+        .padding(.horizontal, 6)
+        .frame(height: downloadedRowPitch - 1)
+        .background(loaded ? C.green.opacity(0.14)
+                    : selected ? C.fill(0.08) : .clear)
+        .selectableRow("Show model details", action: onSelect)
+    }
+}
+
+/// An image checkpoint in the catalog: download it.
+private struct ImageCatalogRow: View {
+    let item: ModelInfo
+    @ObservedObject var model: ModelManagerModel
+    let selected: Bool
+
+    private var busy: Bool {
+        item.downloading || model.startingDownloads.contains(item.id)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                ImageDataColumns(item: item, model: model)
+                if item.downloading {
+                    HStack(spacing: 6) {
+                        Button(item.downloadPaused ? "Resume" : "Pause") {}
+                            .disabled(true)
+                        Button("Cancel", role: .destructive) { model.cancelDownload(item) }
+                            .accessibilityLabel("Cancel download of \(item.title)")
+                    }
+                    .controlSize(.small)
+                    .frame(width: modelActionsWidth, alignment: .trailing)
+                } else {
+                    Button(item.downloadError != nil ? "Retry download"
+                           : item.deletedBefore ? "Download again" : "Download") {
+                        Task { await model.download(item) }
+                    }
+                    .controlSize(.small)
+                    .disabled(busy || item.gated == true && !model.hasHfToken)
+                    .frame(width: modelActionsWidth, alignment: .trailing)
+                    .help(item.gated == true && !model.hasHfToken
+                          ? "Accept the license on Hugging Face and save your token in Tools first"
+                          : "Download \(humanBytes(item.sizeBytes)) of weights")
+                    .accessibilityLabel("Download \(item.title)")
+                }
+            }
+            if item.downloading {
+                DownloadProgressView(item: item)
+            }
+            if let error = item.downloadError {
+                Text(error).font(.callout).foregroundStyle(C.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 6)
+        .background(selected ? C.fill(0.08) : .clear)
         .contentShape(Rectangle())
-        .onTapGesture(perform: onSelect)
-        .accessibilityAction(named: "Show model details", onSelect)
+    }
+}
+
+private struct ImageDataColumns: View {
+    let item: ModelInfo
+    @ObservedObject var model: ModelManagerModel
+
+    private var metadata: String {
+        var values: [String] = []
+        if let params = item.parametersB { values.append("\(String(format: "%.0f", params))B params") }
+        if let min = item.minRamGB { values.append("needs \(min) GB RAM") }
+        values.append(item.capabilityLabel)
+        if !item.licenseLabel.isEmpty { values.append(item.licenseLabel) }
+        if let quantize = item.imageSettings?.quantize { values.append("\(quantize)-bit default") }
+        return values.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(item.imageRating.map { String(format: "%.0f", $0.score) } ?? (item.fits == false ? "✗" : "✓"))
+                .foregroundStyle(item.fits == false ? C.red : C.cyan)
+                .frame(width: 44, alignment: .leading)
+                .help(item.ratingHelp)
+                .accessibilityLabel(item.imageRating.map { "Image fit score \(Int($0.score)) out of 100" }
+                                    ?? (item.fits == false ? "Does not fit this Mac" : "Fits this Mac"))
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Link(destination: item.hfURL) {
+                        HStack(spacing: 4) {
+                            Text(item.title).underline(model.hoveredModelID == item.id)
+                            Image(systemName: "globe").font(.system(size: 9))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(item.fits == false ? C.red : C.fg)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .onHover { hovering in model.hoveredModelID = hovering ? item.id : nil }
+                    .help("Open \(item.repo ?? item.id) on Hugging Face")
+                    .accessibilityLabel("Open \(item.repo ?? item.id) on Hugging Face")
+                    modelBadge("MFLUX")
+                    if item.imageLoaded == true { modelBadge("loaded", color: C.green) }
+                    if item.downloading { modelBadge("downloading", color: C.yellow) }
+                    if item.gated == true {
+                        modelBadge("license", color: C.yellow)
+                            .help("Licensed model: accept the terms on Hugging Face and save your token in Tools before downloading.")
+                    }
+                    if item.mask == true { modelBadge("inpainting") }
+                    if item.variants?.contains("upscale") == true { modelBadge("upscaler") }
+                }
+                Text(metadata)
+                    .font(.system(size: 10))
+                    .foregroundStyle(C.dim)
+                    .lineLimit(2)
+                    .help(metadata)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(item.timePerImage ?? "—")
+                .foregroundStyle(item.imageRating?.measured == true ? C.fg : C.dim)
+                .frame(width: 92, alignment: .trailing)
+                .help(item.ratingHelp)
+                .accessibilityLabel(item.timePerImage.map { "About \($0) per image" } ?? "No time estimate")
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(item.size.isEmpty ? "—" : humanBytes(item.sizeBytes))
+                if item.installed { Text("on disk").font(.system(size: 9)).foregroundStyle(C.dim) }
+            }
+            .frame(width: 74, alignment: .trailing)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(item.minRamGB.map { "~\($0) GB" } ?? "? GB")
+                    .foregroundStyle(item.fits == false ? C.red : C.fg)
+                if item.fits == false {
+                    Text("too large").font(.system(size: 9, weight: .medium)).foregroundStyle(C.red)
+                }
+            }
+            .frame(width: 68, alignment: .trailing)
+            .accessibilityElement(children: .combine)
+        }
+        .font(mono(11))
     }
 }
 
 private struct CatalogModelRow: View {
     let item: ModelInfo
     @ObservedObject var model: ModelManagerModel
+    @ObservedObject var navigation: AppNavigation
     let selected: Bool
 
     private var busy: Bool {
@@ -1469,13 +2293,16 @@ private struct CatalogModelRow: View {
                     .controlSize(.small)
                     .frame(width: modelActionsWidth, alignment: .trailing)
                 } else {
-                    Button(buttonTitle) {
-                        Task { await model.download(item) }
+                    HStack(spacing: 6) {
+                        LikeButton(model: model, navigation: navigation, item: item)
+                        Button(buttonTitle) {
+                            Task { await model.download(item) }
+                        }
+                        .disabled(busy)
+                        .accessibilityLabel("\(buttonTitle) \(item.id)")
                     }
                     .controlSize(.small)
-                    .disabled(busy)
                     .frame(width: modelActionsWidth, alignment: .trailing)
-                    .accessibilityLabel("\(buttonTitle) \(item.id)")
                 }
             }
             if item.downloading {
@@ -1491,15 +2318,14 @@ private struct CatalogModelRow: View {
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 6)
-        .background(selected ? Color.white.opacity(0.08) : .clear)
+        .background(selected ? C.fill(0.08) : .clear)
         .contentShape(Rectangle())
-        .accessibilityAction(named: "Show model details") { model.selected = item.id }
     }
 }
 
-private func modelBadge(_ text: String, color: Color = C.dim) -> some View {
+func modelBadge(_ text: String, color: Color = C.dim) -> some View {
     Text(text)
-        .font(.system(size: 9, weight: .medium))
+        .font(.system(size: 10, weight: .medium))
         .foregroundStyle(color)
         .padding(.horizontal, 4)
         .padding(.vertical, 1)
@@ -1514,8 +2340,58 @@ private func ramLabel(_ item: ModelInfo) -> String {
     item.ramGb.map { String(format: "~%.0f GB", $0) } ?? "? GB"
 }
 
+private func speedHelp(_ item: ModelInfo) -> String {
+    let estimate = item.rating.map { String(format: "External estimate: %.1f tok/s", $0.tps) }
+    if let measured = item.measuredTps {
+        return String(format: "Fastest real decode measured on this Mac: %.1f tok/s", measured)
+            + (estimate.map { "\n" + $0 } ?? "")
+    }
+    return estimate ?? "No speed data"
+}
+
 private func compactCount(_ value: Int) -> String {
     if value >= 1_000_000 { return String(format: "%.1fM", Double(value) / 1_000_000) }
     if value >= 1_000 { return String(format: "%.0fK", Double(value) / 1_000) }
     return String(value)
+}
+
+func plural(_ count: Int, _ noun: String) -> String {
+    "\(count) \(noun)\(count == 1 ? "" : "s")"
+}
+
+/// What the Models screen asks about before it touches disk.
+enum ModelConfirmation: Identifiable {
+    case delete(ModelInfo)
+    case cancelDownload(ModelInfo)
+
+    var id: String {
+        switch self {
+        case .delete(let item): return "delete:" + item.id
+        case .cancelDownload(let item): return "cancel:" + item.id
+        }
+    }
+}
+
+/// A row the keyboard and VoiceOver can act on: Return or Space does what a
+/// click does. Tables and the Studio's history both use it.
+struct SelectableRow: ViewModifier {
+    var actionName = "Show details"
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .onTapGesture(perform: action)
+            .focusable()
+            .onKeyPress(.return) { action(); return .handled }
+            .onKeyPress(.space) { action(); return .handled }
+            .accessibilityAction(named: Text(actionName), action)
+    }
+}
+
+extension View {
+    /// Selectable with the name VoiceOver announces for the row's action.
+    func selectableRow(_ actionName: String = "Show details", action: @escaping () -> Void) -> some View {
+        modifier(SelectableRow(actionName: actionName, action: action))
+    }
 }

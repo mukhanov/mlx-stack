@@ -1,5 +1,6 @@
 """The app's local API: the monitor snapshot, the model catalog, downloads,
-launch settings and load/stop control.
+launch settings, load/stop control, and the image API (images_api.py) that
+Studio, the client proxy and MCP share.
 
 Reads the stack's logs and processes through monitor.py and loads models as
 `local-llm serve` children. The HTTP server binds loopback and lives as long
@@ -18,8 +19,9 @@ from pathlib import Path
 
 import psutil
 
-from . import applog, clients, hf, monitor, servers
-from .config import LOCAL_ALIAS, SETTING_ENV, Config, launch_settings_from, write_json
+from . import applog, clients, hf, images_api, monitor, proxy, servers
+from .config import LOCAL_ALIAS, SETTING_ENV, Config, launch_settings_from, set_favorite, write_json
+from .imaging import ImageService
 from .model_catalog import ModelCatalog
 from .net import HOST, from_web_page, loopback_host
 
@@ -209,6 +211,7 @@ class StackController:
         self.request_tracker = RequestTracker()
         self.downloads = None
         self.lock = threading.Lock()
+        self.before_start = None    # run_api: free the proxy port for the stack
         # a failure from before this app session ran is history
         if _launch_record(cfg).get("stage") == "failed":
             _drop_launch_record(cfg)
@@ -250,8 +253,17 @@ class StackController:
                 return 409, {"error": "stop the terminal stack before switching"}
             if not self._stop():
                 return 409, {"error": "previous model is still stopping"}
+            if self.before_start:
+                self.before_start()
+            # Clamp against the memory the previous model frees (we just
+            # stopped it), like the launch form's forecast does. Clamping
+            # against RAM with the old model still resident produced a tiny
+            # KV budget (e.g. 4228 tokens) that the server then enforced.
+            _reclaimable, freed = _unload_headroom(self.cfg, model,
+                                                   _main_model(self.cfg))
             settings = _safe_model_settings(self.cfg, model,
-                                            self.cfg.model_settings(model))
+                                            self.cfg.model_settings(model),
+                                            freed)
             env = {**os.environ, **self.cfg.model_environment(model, settings)}
             self.proc = subprocess.Popen(
                 [sys.executable, "-m", "local_llm", "serve", model,
@@ -599,10 +611,87 @@ def _update_context_settings(cfg, payload) -> None:
     cfg.save_model_settings(model, values)
 
 
+def _llm_state(cfg, controller) -> dict:
+    """What the text models occupy, for the image memory budget: whether a
+    request is in flight (the server's active-request counter), the memory
+    an unload would free, and the KV and prompt cache a loaded model may
+    still allocate beyond what it uses now."""
+    main_log = servers.LLAMA_LOG if _backend() == "llama" else servers.MLX_LOG
+    live, _rate, pre, _prate, _summary, _ctx, active = monitor.tail_tokps(main_log)
+    in_flight = bool(active) or (active is None and (live >= 0 or pre >= 0))
+    rss = 0
+    for _name, p in monitor.watch_procs(cfg.mlx_small_port, cfg.mlx_port):
+        try:
+            rss += p.memory_info().rss
+        except psutil.Error:
+            pass
+    reserve = 0
+    model = _main_model(cfg)
+    if model and rss:
+        settings = cfg.model_settings(model)
+        reserve = max(0, hf.model_disk_bytes(cfg.hf_hub, model)
+                      + int(settings.get("prompt_cache_bytes") or 0) - rss)
+    return {"active": in_flight, "reclaimable_bytes": rss, "reserve_bytes": reserve}
+
+
+class StandaloneProxy:
+    """The client proxy on the proxy port while no text stack runs.
+
+    The proxy is otherwise a thread of the stack controller, so the Images
+    API would vanish whenever no language model is loaded (a 16 GB Mac that
+    only generates images, say). This binds the same ProxyServer with no
+    model routes; a stack that starts — from the app or from a terminal with
+    `local-llm serve` — asks for the port through /images/proxy-release, and
+    the proxy comes back once the stack is gone."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.server = None
+        self.lock = threading.Lock()
+
+    def reconcile(self) -> None:
+        """Bind when nothing listens on the port; never touch a foreign one."""
+        if self.server is not None or monitor.port_ok(self.cfg.proxy_port):
+            return
+        with self.lock:
+            if self.server is not None or monitor.port_ok(self.cfg.proxy_port):
+                return
+            try:
+                logf = open(servers.PROXY_LOG, "ab")
+                server = proxy.ProxyServer(
+                    self.cfg.proxy_port, {}, self.cfg.api_key, self.cfg.client_timeout,
+                    lambda line: (logf.write((line + "\n").encode()), logf.flush()),
+                    images_port=self.cfg.widget_port)
+            except OSError:
+                return
+            self.server = server
+            threading.Thread(target=server.serve_forever, name="standalone-proxy",
+                             daemon=True).start()
+            applog.log.info("standalone proxy: up on %s:%d (images only)",
+                            HOST, self.cfg.proxy_port)
+
+    def release(self) -> bool:
+        """Stop listening and wait for the port to be free."""
+        with self.lock:
+            server, self.server = self.server, None
+        if server is None:
+            return True
+        server.shutdown()
+        server.server_close()
+        for _ in range(50):
+            if not monitor.port_ok(self.cfg.proxy_port):
+                return True
+            time.sleep(0.1)
+        return False
+
+    def stop(self) -> None:
+        self.release()
+
+
 # --- monitor snapshot --------------------------------------------------------------
 
 
-def snapshot(cfg, controller) -> dict:
+def snapshot(cfg, controller, images: ImageService | None = None) -> dict:
     """One monitor sample; all values are JSON primitives."""
     backend = _backend()
     main_log = servers.LLAMA_LOG if backend == "llama" else servers.MLX_LOG
@@ -643,7 +732,8 @@ def snapshot(cfg, controller) -> dict:
     logs = [(tag, line) for tag, path in (
                 (backend, main_log), ("proxy", servers.PROXY_LOG),
                 ("mlx-small", servers.MLX_SMALL_LOG),
-                ("watchdog", servers.WATCHDOG_LOG))
+                ("watchdog", servers.WATCHDOG_LOG),
+                ("mflux", str(applog.logs_dir() / "mflux.log")))
             for line in monitor.tail_errors(path)][-3:]
     log_rows = [{"tag": tag, "text": text, "error": True}
                 for tag, text in logs]
@@ -688,15 +778,19 @@ def snapshot(cfg, controller) -> dict:
         "clients": clients.client_configs(cfg),
         "config_backup": clients.latest_config_backup(cfg),
         "logs": log_rows,
+        "images": images.status() if images else None,
     }
 
 
 # --- the HTTP server ---------------------------------------------------------------
 
 
-def _make_server(cfg, controller, downloads) -> ThreadingHTTPServer:
+def _make_server(cfg, controller, downloads, images: ImageService | None = None,
+                 standalone: StandaloneProxy | None = None) -> ThreadingHTTPServer:
     """Bind the local API before the native window asks for its first snapshot."""
-    catalog = ModelCatalog(cfg, downloads, controller.deleted)
+    catalog = ModelCatalog(cfg, downloads, controller.deleted, images)
+    if images is not None:
+        images.proxy_release = standalone.release if standalone else None
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, status, payload):
@@ -722,9 +816,11 @@ def _make_server(cfg, controller, downloads) -> ThreadingHTTPServer:
         def do_GET(self):
             if not self._trusted():
                 return
+            if images_api.handle(self, images, "GET"):
+                return
             url = urllib.parse.urlsplit(self.path)
             if url.path == "/snapshot":
-                self.reply(200, snapshot(cfg, controller))
+                self.reply(200, snapshot(cfg, controller, images))
             elif url.path == "/downloads":
                 self.reply(200, downloads.all_progress())
             elif url.path == "/settings":
@@ -759,12 +855,22 @@ def _make_server(cfg, controller, downloads) -> ThreadingHTTPServer:
             else:
                 self.reply(200, result)
 
+        def do_PUT(self):
+            if self._trusted():
+                images_api.handle(self, images, "PUT")
+
+        def do_DELETE(self):
+            if self._trusted():
+                images_api.handle(self, images, "DELETE")
+
         def do_POST(self):
             if not self._trusted():
                 return
+            if images_api.handle(self, images, "POST"):
+                return
             if self.path not in ("/run", "/delete", "/download", "/pause",
                                  "/resume", "/cancel", "/settings", "/stop",
-                                 "/rollback"):
+                                 "/rollback", "/like", "/favorite"):
                 self.send_error(404)
                 return
             try:
@@ -800,6 +906,24 @@ def _make_server(cfg, controller, downloads) -> ThreadingHTTPServer:
                     model, payload.get("config_write_consent") is True))
             elif self.path == "/delete":
                 self.reply(*controller.delete(model))
+            elif self.path == "/like":
+                if not cfg.hf_token:
+                    self.reply(409, {"error": "add a Hugging Face token in Tools first"})
+                    return
+                liked = payload.get("liked") is True
+                try:
+                    hf.set_like(model, cfg.hf_token, liked)
+                except urllib.error.HTTPError as exc:
+                    self.reply(502, {"error": f"Hugging Face like failed: HTTP {exc.code}"})
+                    return
+                except (OSError, urllib.error.URLError, ValueError) as exc:
+                    self.reply(502, {"error": f"Hugging Face like failed: {exc}"})
+                    return
+                catalog.note_like(model, liked)
+                self.reply(200, {"liked": liked})
+            elif self.path == "/favorite":
+                favorite = payload.get("favorite") is True
+                self.reply(200, {"favorites": set_favorite(cfg.home, model, favorite)})
             elif self.path == "/stop":
                 self.reply(*controller.stop_model())
             elif self.path == "/pause":
@@ -827,7 +951,12 @@ def run_api(cfg) -> int:
     controller = StackController(cfg)
     downloads = DownloadManager(cfg, controller.refresh_models)
     controller.downloads = downloads
-    server = _make_server(cfg, controller, downloads)
+    standalone = StandaloneProxy(cfg)
+    images = ImageService(cfg, llm_state=lambda: _llm_state(cfg, controller),
+                          unload_llm=controller.stop)
+    controller.before_start = standalone.release
+    server = _make_server(cfg, controller, downloads, images, standalone)
+    standalone.reconcile()
     parent = os.getppid()
 
     def watch_parent():
@@ -840,11 +969,22 @@ def run_api(cfg) -> int:
 
     threading.Thread(target=watch_parent, name="app-parent-watchdog",
                      daemon=True).start()
+
+    def keep_proxy():
+        # the proxy comes back by itself once a stack that took the port ends
+        while True:
+            time.sleep(2)
+            standalone.reconcile()
+
+    threading.Thread(target=keep_proxy, name="standalone-proxy-watch",
+                     daemon=True).start()
     try:
         server.serve_forever(poll_interval=0.2)
         return 0
     finally:
+        images.stop()
         server.server_close()
+        standalone.stop()
         downloads.stop()
         controller.stop()
 

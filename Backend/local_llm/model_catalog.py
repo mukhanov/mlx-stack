@@ -1,19 +1,60 @@
-"""Thread-safe catalog projection shared by the native model manager."""
+"""Thread-safe catalog projection shared by the native model manager.
+
+Text models come from the Hugging Face search and the llmfit catalog; image
+models (MFLUX checkpoints) from image_models.py through the image service.
+Every row carries its modality, runtime and capabilities, so the Models
+screen can filter by what a model does rather than by where it comes from."""
 from concurrent.futures import ThreadPoolExecutor
 import threading
+import time
 
-from . import hf, llmfit, models, ui
+from . import applog, hf, llmfit, models, runtimes, ui
+from .config import favorites as load_favorites
 
 
 class ModelCatalog:
-    def __init__(self, cfg, download_manager=None, deleted=None):
+    def __init__(self, cfg, download_manager=None, deleted=None, images=None):
         self.cfg = cfg
+        self.images = images            # imaging.ImageService, or None
+        self.image_mcp = None           # how agents reach it over MCP
         self.download_manager = download_manager
         self.deleted = deleted if deleted is not None else set()
         self.lock = threading.Lock()
+        self._liked = None              # HF liked repos, cached for 5 min
+        self._liked_at = 0.0
         self.ram_gb = ui.total_ram_gb()
         self.recommended = models.recommend_for_ram(self.ram_gb)
         self.lf = None
+
+    def liked_set(self):
+        """None without a token (rows then carry liked=null); failures keep
+        the previous set — likes are decoration, never a catalog error."""
+        token = self.cfg.hf_token
+        if not token:
+            return None
+        if self._liked is None or time.time() - self._liked_at > 300:
+            try:
+                self._liked = hf.liked_models(token)
+            except Exception as exc:  # noqa: BLE001
+                applog.log.warning("HF liked repos failed: %s", exc)
+                self._liked = self._liked or set()
+            self._liked_at = time.time()
+        return self._liked
+
+    def note_like(self, rid, liked):
+        if self._liked is not None:
+            (self._liked.add if liked else self._liked.discard)(rid)
+
+    def _annotate(self, rows):
+        """User-owned facts beside the external benchmarks: HF like, local
+        favorite and the fastest decode this machine actually measured."""
+        liked = self.liked_set()
+        speeds = hf.measured_speeds(self.cfg.home)
+        favorites = load_favorites(self.cfg.home)
+        for row in rows:
+            row["liked"] = (row["id"] in liked) if liked is not None else None
+            row["favorite"] = row["id"] in favorites
+            row["measured_tps"] = speeds.get(row["id"])
 
     def _load_llmfit(self, refresh=False):
         if self.lf is None or refresh:
@@ -40,8 +81,15 @@ class ModelCatalog:
         rating = llmfit.score(entry, self.ram_gb) if entry else None
         progress = (self.download_manager.progress(rid)
                     if self.download_manager else {})
+        vision = bool(entry and ("vision" in rid.lower()
+                                 or "vision" in str(entry.get("use_case", "")).lower()
+                                 or entry.get("vision")))
         return {
             "id": rid,
+            "modality": "text",
+            "runtime": "llama.cpp" if (gguf or "gguf" in rid.lower()) else "mlx-lm",
+            "capabilities": runtimes.capabilities(
+                "mlx-lm", ["text_generation"] + (["vision_understanding"] if vision else [])),
             "installed": installed is not None,
             "size": size,
             "size_bytes": size_bytes,
@@ -116,6 +164,57 @@ class ModelCatalog:
             rows[rid] = row
         return list(rows.values()), installed_ids | active_ids
 
+    def _image_rows(self) -> list:
+        """Image checkpoints in the shape of a catalog row, with their own
+        facts beside it (capabilities, licence, reference limit, …)."""
+        if not self.images:
+            return []
+        try:
+            catalog = self.images.catalog()
+            self.image_mcp = catalog.get("mcp")
+            rows = catalog["models"]
+        except Exception as exc:  # noqa: BLE001 — the text catalog must not suffer
+            applog.log.exception("image catalog failed: %s", exc)
+            return []
+        # the recommended checkpoint: the best rating among those that fit
+        fitting = [r for r in rows if r["fits"] and "txt2img" in r["variants"]]
+        best = max(fitting, key=lambda r: r["rating"]["score"])["id"] if fitting else None
+        out = []
+        for r in rows:
+            dl = r.get("download") or {}
+            rating = r["rating"]
+            out.append({
+                "id": r["id"], "modality": "image", "runtime": r["runtime"],
+                "capabilities": r["capabilities"], "installed": r["downloaded"],
+                "size": ui.human_bytes(r["size_bytes"]) if r["size_bytes"] else "",
+                "size_bytes": r["size_bytes"],
+                "downloading": bool(dl.get("active")), "download_error": dl.get("error"),
+                "download_bytes": dl.get("bytes", 0), "download_total": dl.get("total", 0),
+                "download_rate": dl.get("rate", 0.0), "download_paused": False,
+                "download": dl,
+                "downloads": 0, "likes": 0, "score": rating["score"], "rating": None,
+                "image_rating": rating,
+                "ram_gb": -(-r["min_ram_bytes"] // (1024 ** 3)),
+                "parameters_b": r.get("params_b"), "active_parameters_b": None,
+                "context": None, "tools": False, "gguf": False,
+                "recommended": r["id"] == best, "helper": False, "fits": r["fits"],
+                "deleted_before": False,
+                "name": r["name"], "family": r["family"], "variants": r["variants"],
+                "license": r["license"], "license_name": r["license_name"],
+                "license_url": r["license_url"], "gated": r["gated"], "summary": r["summary"],
+                "loaded": r["loaded"], "references": r["references"],
+                "references_note": r["references_note"], "mask": r["mask"],
+                "fp16": r["fp16"], "lora": r["lora"], "steps": r["steps"],
+                "guidance": r["guidance"], "negative_prompt": r["negative_prompt"],
+                "quantize_levels": r["quantize_levels"],
+                "stored_quantize": r["stored_quantize"], "source": r["source"],
+                "repo": r["repo"], "min_ram_bytes": r["min_ram_bytes"],
+                "disk_bytes": r.get("disk_bytes", 0),
+                "est_seconds": rating["est_seconds"],
+                "measured": rating["measured"],
+            })
+        return out
+
     def list(self, scope="community", fmt="mlx", query="", sort="fit",
              offset=0, limit=50, refresh=False, local_only=False):
         if scope not in ("community", "all") or fmt not in ("mlx", "gguf"):
@@ -129,11 +228,15 @@ class ModelCatalog:
         if local_only:
             downloaded, _local_ids = self._downloaded(self.lf, query)
             downloaded.sort(key=lambda row: (-row["score"], row["id"]))
+            self._annotate(downloaded)
             return {
                 "ram_gb": self.ram_gb,
+                "has_hf_token": bool(self.cfg.hf_token),
+                "image_mcp": self.image_mcp,
                 "gpu": ui.gpu_name(),
                 "recommended": self.recommended,
                 "small_model": self.cfg.small_model,
+                "images": self._image_rows(),
                 "downloaded": downloaded,
                 "models": [],
                 "has_more": False,
@@ -207,11 +310,15 @@ class ModelCatalog:
             self._refresh_metrics(downloaded + remote, live_ids)
             downloaded.sort(key=lambda row: (-row["score"], row["id"]))
             remote.sort(key=order)
+            self._annotate(downloaded + remote)
             return {
                 "ram_gb": self.ram_gb,
+                "has_hf_token": bool(self.cfg.hf_token),
+                "image_mcp": self.image_mcp,
                 "gpu": ui.gpu_name(),
                 "recommended": self.recommended,
                 "small_model": self.cfg.small_model,
+                "images": self._image_rows(),
                 "downloaded": downloaded,
                 "models": remote,
                 "has_more": has_more,

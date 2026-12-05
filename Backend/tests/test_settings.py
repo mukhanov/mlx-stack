@@ -82,6 +82,38 @@ class ClampTests(unittest.TestCase):
             self.assertEqual(widget._unload_headroom(self.cfg, "org/loaded", "org/loaded"),
                              (0, 20 * GB))
 
+    def test_an_app_launch_clamps_against_what_the_previous_model_frees(self):
+        # Loading medgemma over a resident model used to clamp max_ctx with
+        # the old model's weights still counted: the server then enforced a
+        # 4228-token KV budget while the form had forecast ~65K.
+        import threading
+        cfg = SimpleNamespace(hf_hub=Path("hub"), mlx_port=19797,
+                              model_settings=lambda _m: dict(VALID),
+                              model_environment=lambda _m, _v: {})
+        controller = widget.StackController.__new__(widget.StackController)
+        controller.cfg = cfg
+        controller.models = ["org/next"]
+        controller.downloads = None
+        controller.proc = None
+        controller.current = None
+        controller.before_start = None
+        controller.lock = threading.Lock()
+        seen = {}
+
+        def fake_safe(_cfg, _model, values, reclaimable_bytes=0, strict=False):
+            seen["reclaim"] = reclaimable_bytes
+            return dict(values)
+
+        with patch.object(widget, "_main_model", return_value="org/loaded"), \
+                patch.object(widget, "_unload_headroom",
+                             return_value=(70 * GB, 70 * GB)), \
+                patch.object(widget, "_safe_model_settings", side_effect=fake_safe), \
+                patch.object(widget.subprocess, "Popen"), \
+                patch.object(widget.monitor, "port_ok", return_value=False):
+            status, _body = controller.start("org/next", config_write_consent=True)
+        self.assertEqual(status, 202)
+        self.assertEqual(seen["reclaim"], 70 * GB)
+
 
 if __name__ == "__main__":
     unittest.main()

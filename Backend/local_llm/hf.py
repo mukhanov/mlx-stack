@@ -101,12 +101,14 @@ def fetch_page(skip: int = 0, limit: int = 50, token: str | None = None,
     return out
 
 
-def _repo_info(repo: str, token: str | None) -> dict | None:
+def _repo_info(repo: str, token: str | None, revision: str | None = None) -> dict | None:
     """The repository's metadata — its files with sizes and hashes,
-    downloads, likes — or None when the HF API is unreachable."""
+    downloads, likes — or None when the HF API is unreachable. `revision`
+    names a commit; the default is the repository's main branch."""
     install_doh()
-    req = urllib.request.Request(f"{_HUB}/api/models/{repo}?blobs=true",
-                                 headers={"accept": "application/json"})
+    url = (f"{_HUB}/api/models/{repo}/revision/{revision}?blobs=true"
+           if revision else f"{_HUB}/api/models/{repo}?blobs=true")
+    req = urllib.request.Request(url, headers={"accept": "application/json"})
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     try:
@@ -116,10 +118,10 @@ def _repo_info(repo: str, token: str | None) -> dict | None:
         return None
 
 
-def fetch_stats(repo: str, token: str | None) -> dict:
+def fetch_stats(repo: str, token: str | None, revision: str | None = None) -> dict:
     """Current downloads, likes and total repository size in bytes. Raises
     when the HF API is unreachable."""
-    data = _repo_info(repo, token)
+    data = _repo_info(repo, token, revision)
     if data is None:
         raise OSError(f"Hugging Face API unreachable for {repo}")
     return {"downloads": int(data.get("downloads") or 0),
@@ -128,12 +130,15 @@ def fetch_stats(repo: str, token: str | None) -> dict:
                               for s in data.get("siblings", []))}
 
 
-def repo_size(repo: str, token: str | None) -> int:
-    """Bytes the repository's files add up to; 0 when the HF API is
-    unreachable (a download's progress then shows without a percentage)."""
-    info = _repo_info(repo, token)
-    return sum(int(s.get("size") or 0) for s in (info or {}).get("siblings", []))
-
+def repo_size(repo: str, token: str | None, revision: str | None = None,
+              patterns=None) -> int:
+    """Bytes the repository's files add up to — only those matching
+    `patterns` when given; 0 when the HF API is unreachable (a download's
+    progress then shows without a percentage)."""
+    info = _repo_info(repo, token, revision)
+    return sum(int(s.get("size") or 0) for s in (info or {}).get("siblings", [])
+               if not patterns or any(fnmatch.fnmatch(s.get("rfilename", ""), p)
+                                      for p in patterns))
 
 def _is_model_gguf(name: str) -> bool:
     return name.endswith(".gguf") and not _GGUF_SIDE_FILE.search(
@@ -179,22 +184,36 @@ def gguf_set_complete(names) -> bool:
         re.search(r"-\d{5}-of-\d{5}", n) for n in names)
 
 
-def missing_files(hf_hub: Path, repo: str, token: str | None):
+def _snapshot_files(hf_hub: Path, repo: str, revision: str | None = None) -> set:
+    """File names present (links alive) in a snapshot: the pinned revision's,
+    or every snapshot's when no revision is pinned."""
+    snaps = model_dir(hf_hub, repo) / "snapshots"
+    dirs = [snaps / revision] if revision else list(snaps.glob("*"))
+    have = set()
+    for snap in dirs:
+        if snap.is_dir():
+            have.update(str(f.relative_to(snap)) for f in snap.rglob("*") if f.is_file())
+    return have
+
+
+def missing_files(hf_hub: Path, repo: str, token: str | None,
+                  revision: str | None = None, patterns=None):
     """Repo files the local snapshot lacks, or None if the HF API is
-    unreachable (completeness can't be verified).
+    unreachable (completeness can't be verified). `revision` checks that
+    commit's snapshot alone; `patterns` narrows both sides to the files a
+    runtime reads.
 
     A partial download passes is_cached(): hub creates snapshot links only
     for finished files, so absent shards are invisible without the repo's
     file list. Broken links count as missing (is_file() doesn't follow them)."""
-    info = _repo_info(repo, token)
+    info = _repo_info(repo, token, revision)
     if info is None:
         return None
-    have = set()
-    for snap in (model_dir(hf_hub, repo) / "snapshots").glob("*"):
-        if snap.is_dir():
-            have.update(str(f.relative_to(snap)) for f in snap.rglob("*") if f.is_file())
+    have = _snapshot_files(hf_hub, repo, revision)
     return [s["rfilename"] for s in info.get("siblings", [])
-            if s.get("rfilename") and s["rfilename"] not in have]
+            if s.get("rfilename") and s["rfilename"] not in have
+            and (not patterns or any(fnmatch.fnmatch(s["rfilename"], p)
+                                     for p in patterns))]
 
 
 # --- download ----------------------------------------------------------------------
@@ -280,7 +299,9 @@ def _ranged_files(info: dict, allow_patterns) -> list[tuple[str, int, str]]:
     out = []
     for s in info.get("siblings", []):
         name = s.get("rfilename", "")
-        if allow_patterns is not None and name not in allow_patterns:
+        # allow_patterns are globs ("transformer/*.safetensors"), as in download()
+        if allow_patterns is not None and not any(fnmatch.fnmatch(name, p)
+                                                  for p in allow_patterns):
             continue
         sha = (s.get("lfs") or {}).get("sha256")
         if sha and (s.get("size") or 0) >= _RANGED_MIN:
@@ -315,7 +336,8 @@ def _tail_matches(url: str, token: str | None, path: Path) -> bool:
 
 
 def _fetch_ranged(repo: str, name: str, size: int, sha: str,
-                  token: str | None, hf_hub: Path) -> None:
+                  token: str | None, hf_hub: Path,
+                  revision: str | None = None) -> None:
     """Fetch one big LFS file with plain Range requests straight into the
     hub cache layout (blobs/<sha> + snapshot symlink), resumable across
     runs and connection drops.
@@ -327,7 +349,7 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
     uses internally — chunk it ourselves: every stall re-requests from the
     byte count on disk, a killed hub download's prefix is adopted, and the
     sha256 is verified before the blob is linked into the snapshot."""
-    url = f"{_HUB}/{repo}/resolve/main/{name}"
+    url = f"{_HUB}/{repo}/resolve/{revision or 'main'}/{name}"
     blobs = model_dir(hf_hub, repo) / "blobs"
     blob, part = blobs / sha, blobs / (sha + ".ranged")
     if blob.is_file():
@@ -409,8 +431,8 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
               " resumed prefix — refetching from scratch", flush=True)
     os.replace(part, blob)
     ref = model_dir(hf_hub, repo) / "refs" / "main"
-    commit = (ref.read_text().strip() if ref.is_file()
-              else _repo_sha(repo, token))
+    commit = (revision if revision else
+              ref.read_text().strip() if ref.is_file() else _repo_sha(repo, token))
     if not commit:
         blob.unlink(missing_ok=True)
         raise SystemExit(f"   {name}: fetched, but no snapshot commit"
@@ -441,11 +463,14 @@ def _fetch_lock(md: Path):
 
 
 def download(repo: str, token: str | None = None, hf_hub: Path | None = None,
-             allow_patterns: list[str] | None = None) -> None:
+             allow_patterns: list[str] | None = None,
+             revision: str | None = None) -> None:
     """snapshot_download with DoH pinning, without xet/hf_transfer, with our
     own progress display and flaky-network retries. allow_patterns limits
     the fetch to those files (GGUF: only the chosen quant); LFS files of
-    1GiB and up go through _fetch_ranged, resumable across runs.
+    1GiB and up go through _fetch_ranged, resumable across runs. `revision`
+    pins the commit (image runtimes load exactly the commit they pin), so the
+    files land in that commit's snapshot directory.
 
     huggingface_hub's native tqdm bars ("Downloading bytes", "Reconstructing",
     "Fetching N files") are disabled: instead there's a single line with a
@@ -474,7 +499,7 @@ def download(repo: str, token: str | None = None, hf_hub: Path | None = None,
         hf_hub = Path(os.environ.get(
             "HF_HUB_CACHE", "~/.cache/huggingface/hub")).expanduser()
     model_dir = hf_hub / ("models--" + repo.replace("/", "--"))
-    info = _repo_info(repo, token) or {}
+    info = _repo_info(repo, token, revision) or {}
     files = [s for s in info.get("siblings", [])
              if not allow_patterns or any(fnmatch.fnmatch(s.get("rfilename", ""), p)
                                           for p in allow_patterns)]
@@ -492,7 +517,7 @@ def download(repo: str, token: str | None = None, hf_hub: Path | None = None,
     for name, size, sha in _ranged_files(info, allow_patterns):
         ui.info(f"{name.rsplit('/', 1)[-1]}: resumable fetch — connection"
                 " drops continue from the bytes already on disk")
-        _fetch_ranged(repo, name, size, sha, token, hf_hub)
+        _fetch_ranged(repo, name, size, sha, token, hf_hub, revision)
     freed = _prune_partials(model_dir / "blobs")
     if freed > 1024 * 1024:
         ui.info(f"pruned stale partials from previous attempts: {ui.human_bytes(freed)}")
@@ -514,7 +539,7 @@ def download(repo: str, token: str | None = None, hf_hub: Path | None = None,
                 # parallel streams — the initial burst saturates, then every
                 # connection times out
                 snapshot_download(repo_id=repo, max_workers=2,
-                                  allow_patterns=allow_patterns)
+                                  allow_patterns=allow_patterns, revision=revision)
                 state["error"] = None
                 return
             except BaseException as exc:  # noqa: BLE001 — re-raised in the main thread
@@ -688,9 +713,37 @@ def model_disk_bytes(hf_hub: Path, repo: str) -> int:
     return _dir_size(d, hf_hub) if d.is_dir() else 0
 
 
+# Diffusion checkpoints (MFLUX): a diffusers model_index.json, or the
+# transformer/text_encoder/vae subdirectories its layouts share. Krea 2 keeps
+# its transformer at the repository root, so the directory names are what
+# counts — not every repository with top-level safetensors is an MLX LLM.
+_IMAGE_SUBDIRS = ("transformer", "text_encoder", "vae")
+
+
+def is_image_dir(d: Path) -> bool:
+    for snap in (d / "snapshots").glob("*"):
+        if not snap.is_dir():
+            continue
+        if (snap / "model_index.json").is_file():
+            return True
+        # the three component directories; Krea 2 keeps its transformer at
+        # the repository root instead of under transformer/
+        if ((snap / "text_encoder").is_dir() and (snap / "vae").is_dir()
+                and ((snap / "transformer").is_dir()
+                     or any(snap.glob("*.safetensors")))):
+            return True
+    return False
+
+
+def is_image_repo(hf_hub: Path, repo: str) -> bool:
+    d = model_dir(hf_hub, repo)
+    return d.is_dir() and is_image_dir(d)
+
+
 def scan_installed(hf_hub: Path):
     """[(org/repo, human_size, downloading)] — LLMs only: safetensors +
     tokenizer, or .gguf files (the tokenizer is embedded in those).
+    Image checkpoints (diffusion layouts) are left to the image catalog.
 
     A model counts as downloading when shards have unresolved links
     (interrupted) or blobs/ still holds *.incomplete files (an active
@@ -703,7 +756,7 @@ def scan_installed(hf_hub: Path):
         if not d.name.startswith("models--"):
             continue
         parts = d.name[len("models--"):].split("--", 1)
-        if len(parts) != 2:
+        if len(parts) != 2 or is_image_dir(d):
             continue
         n_st = n_st_ok = n_gg = n_gg_ok = 0
         has_tok = False
@@ -891,6 +944,56 @@ def model_kv_per_token(hf_hub: Path, repo: str) -> float | None:
     if not all(isinstance(x, (int, float)) and x for x in (layers, kvh, hd)):
         return None
     return 2 * kvh * hd * layers * 2
+
+
+def set_like(repo: str, token: str | None, liked: bool) -> None:
+    """PUT/DELETE /api/models/<repo>/like. The pinned huggingface_hub ships
+    unlike() but no like(); this endpoint is the stable public one."""
+    if not token:
+        raise ValueError("add a Hugging Face token in Tools first")
+    install_doh()
+    req = urllib.request.Request(f"{_HUB}/api/models/{repo}/like",
+                                 method="PUT" if liked else "DELETE")
+    req.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(req, timeout=20) as r:
+        r.read()
+
+
+def liked_models(token: str | None) -> set[str]:
+    """The user's liked model repos; empty without a token."""
+    if not token:
+        return set()
+    install_doh()
+    from huggingface_hub import HfApi   # lazy, like the other hub calls
+    return set(HfApi(token=token).list_liked_repos().models or [])
+
+
+def measured_speeds(home: Path) -> dict[str, float]:
+    """Fastest real decode tok/s per model, recorded by mlxwrap into
+    speeds.jsonl. Only the last 512 KB are read; malformed lines are
+    skipped, so a truncated write never breaks the catalog."""
+    path = home / "speeds.jsonl"
+    try:
+        with path.open("rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 512 * 1024))
+            data = f.read().decode("utf-8", "replace")
+    except OSError:
+        return {}
+    lines = data.splitlines()
+    if size > 512 * 1024 and lines:
+        lines = lines[1:]   # the first line may be cut mid-JSON
+    out: dict[str, float] = {}
+    for line in lines:
+        try:
+            row = json.loads(line)
+            model, tps = row["model"], float(row["decode_tps"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if model and tps > 0:
+            out[model] = max(out.get(model, 0.0), tps)
+    return out
 
 
 def memory_cache_limit(hf_hub: Path, repo: str, reclaimable_bytes: int = 0):

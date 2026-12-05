@@ -277,5 +277,18 @@ class ConfigHomeTests(unittest.TestCase):
                          str(cfg.max_ctx))
 
 
+class FavoritesTests(unittest.TestCase):
+    def test_starring_survives_a_reload_and_unstarring_removes(self):
+        from local_llm.config import favorites, set_favorite
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            self.assertEqual(favorites(home), set())
+            self.assertEqual(set_favorite(home, "org/a", True), ["org/a"])
+            self.assertEqual(set_favorite(home, "org/b", True), ["org/a", "org/b"])
+            self.assertEqual(favorites(home), {"org/a", "org/b"})
+            self.assertEqual(set_favorite(home, "org/a", False), ["org/b"])
+            self.assertEqual(favorites(home), {"org/b"})
+
+
 if __name__ == "__main__":
     unittest.main()

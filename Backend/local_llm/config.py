@@ -52,6 +52,23 @@ def stack_home() -> Path:
                 or "~/.mlx-stack").expanduser()
 
 
+def favorites(home: Path) -> set[str]:
+    """Locally starred models (no Hugging Face account involved)."""
+    try:
+        blob = json.loads((home / "favorites.json").read_text())
+        return {m for m in blob.get("models", []) if isinstance(m, str)}
+    except (OSError, ValueError, AttributeError):
+        return set()
+
+
+def set_favorite(home: Path, model: str, favorite: bool) -> list[str]:
+    """Star/unstar a model; returns the new sorted list."""
+    current = favorites(home)
+    (current.add if favorite else current.discard)(model)
+    write_json(home / "favorites.json", {"models": sorted(current)})
+    return sorted(current)
+
+
 def write_json(path: Path, data) -> None:
     """Replace the file atomically: nothing ever reads a half-written one."""
     path.parent.mkdir(parents=True, exist_ok=True)

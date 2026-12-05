@@ -29,6 +29,8 @@ from pathlib import Path
 
 import mlx_lm.server as mlxs
 
+from . import applog
+
 # Model types that shipped ahead of mlx_lm releases (e.g. qwen4_exp from the
 # mlx-lm PR #1788 port, plus our loader fixes for the oMLX oQ layout). The
 # file name is the model_type; registration only kicks in when the installed
@@ -214,6 +216,8 @@ def _counting(ctx, inner, internal=False):
         if n and t_first:
             decode_t = max(1e-9, t_end - t_first)
             parts.append(f"decode {n / decode_t:.1f} tok/s ({decode_t:.1f}s)")
+            if not internal:
+                _record_speed(n, decode_t)
         if prompt:
             ttft = (t_first or t_end) - t0
             parts.append(f"prompt {len(prompt)} tok, {cached} cached"
@@ -221,6 +225,27 @@ def _counting(ctx, inner, internal=False):
         if not internal:
             _emit(" · ".join(parts))
             _active_bump(-1)
+
+
+def _record_speed(n: int, decode_t: float) -> None:
+    """Append a request's sustained decode rate to speeds.jsonl; the catalog
+    shows each model's maximum next to the external estimate. Short runs
+    (under 32 tokens) measure latency, not decode speed, and are skipped."""
+    if n < 32 or decode_t <= 0:
+        return
+    try:
+        model = sys.argv[sys.argv.index("--model") + 1]
+    except (ValueError, IndexError):
+        model = ""
+    if not model:
+        return
+    try:
+        path = applog.logs_dir().parent / "speeds.jsonl"
+        with path.open("a") as f:
+            f.write(json.dumps({"model": model, "decode_tps": round(n / decode_t, 2),
+                                "tokens": n, "at": time.time()}) + "\n")
+    except OSError:
+        pass
 
 
 def _msg_text(content) -> str:

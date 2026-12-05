@@ -6,6 +6,8 @@ import tempfile
 import threading
 import unittest
 from http.client import HTTPConnection
+from pathlib import Path
+from unittest.mock import patch
 
 os.environ["MLX_STACK_HOME"] = tempfile.mkdtemp(
     prefix="mlx-stack-api-test-")   # before the backend resolves its paths
@@ -149,6 +151,48 @@ class LocalAPITests(unittest.TestCase):
         status, body = self.call("POST", "/rollback", {})
         self.assertEqual(status, 409)
         self.assertEqual(body["error"], "no agent configuration backups")
+
+    def test_favorite_and_like_routes(self):
+        status, body = self.call("POST", "/favorite", {"model": "org/a", "favorite": True})
+        self.assertEqual((status, body), (200, {"favorites": ["org/a"]}))
+        saved = json.loads((Path(os.environ["MLX_STACK_HOME"]) / "favorites.json").read_text())
+        self.assertEqual(saved, {"models": ["org/a"]})
+        status, body = self.call("POST", "/favorite", {"model": "org/a", "favorite": False})
+        self.assertEqual((status, body), (200, {"favorites": []}))
+
+        # no token in the isolated home: a clear 409, no network attempt
+        with patch.dict(os.environ) as env:
+            env.pop("HF_TOKEN", None)
+            env.pop("HUGGINGFACE_HUB_TOKEN", None)
+            status, body = self.call("POST", "/like", {"model": "org/a", "liked": True})
+            self.assertEqual(status, 409)
+            self.assertIn("token", body["error"])
+            with patch.object(widget.hf, "set_like") as like:
+                env["HF_TOKEN"] = "tok"
+                status, body = self.call("POST", "/like", {"model": "org/a", "liked": True})
+                self.assertEqual((status, body), (200, {"liked": True}))
+                like.assert_called_once_with("org/a", "tok", True)
+
+    def test_the_catalog_answers_with_annotated_rows(self):
+        with patch.dict(os.environ) as env:
+            env.pop("HF_TOKEN", None)
+            env.pop("HUGGINGFACE_HUB_TOKEN", None)
+            status, body = self.call(
+                "GET", "/models?local_only=1&query=&format=mlx&scope=community&sort=fit")
+            self.assertEqual(status, 200)
+            for key in ("ram_gb", "downloaded", "models", "images", "recommended"):
+                self.assertIn(key, body)
+            with patch.object(widget.hf, "scan_installed",
+                              return_value=[("org/a", "1 GB", False)]), \
+                    patch.object(widget.hf, "model_disk_bytes", return_value=1024):
+                status, body = self.call(
+                    "GET", "/models?local_only=1&query=&format=mlx&scope=community&sort=fit")
+            self.assertEqual(status, 200)
+            row = body["downloaded"][0]
+            self.assertEqual(row["id"], "org/a")
+            self.assertIsNone(row["liked"])          # no token: unknown, not an error
+            self.assertFalse(row["favorite"])
+            self.assertIsNone(row["measured_tps"])
 
     def test_malformed_requests_are_rejected(self):
         conn = HTTPConnection(HOST, self.port, timeout=10)

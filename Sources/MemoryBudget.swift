@@ -19,6 +19,10 @@ struct MemoryBudget {
         max(2 * Self.gib, Int64(Double(max(0, budgetBytes)) * 0.10))
     }
 
+    /// The 10%-of-budget reserve every cap subtracts; the sheet shows it so
+    /// "remaining" never promises memory the caps will refuse to use.
+    var safetyReserveBytes: Int64 { reserveBytes }
+
     var baseMaxCacheBytes: Int64 {
         max(0, min(Int64(Double(totalBytes) * 0.75),
                    Int64(Double(cacheLimitBytes) * 0.95)))
@@ -63,6 +67,9 @@ struct MemoryBudget {
         let cap = min(requested, modelContext ?? requested,
                       contextLimit(cacheBytes: cacheBytes, bits: bits))
         guard kvBytesPerToken > 0 else { return cap }
+        // cacheBytes == 0 means no prompt cache: it cannot cap the context,
+        // the RAM-based cap above already accounts for everything.
+        guard cacheBytes > 0 else { return cap }
         let cacheBudget = Int(Double(min(max(0, cacheBytes), baseMaxCacheBytes)) / scaledKV(bits: bits))
         let limit = min(cap, cacheBudget)
         return (modelContext ?? 4096) >= 4096 && limit < 4096 ? 0 : limit

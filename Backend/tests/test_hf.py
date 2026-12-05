@@ -119,5 +119,49 @@ class DiskUsageTests(unittest.TestCase):
         self.assertEqual(hf.model_disk_bytes(Path("hub"), "org/absent"), 0)
 
 
+class LikeAndSpeedTests(unittest.TestCase):
+    def test_like_uses_the_public_endpoint_with_the_token(self):
+        calls = []
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b""
+
+        def fake_urlopen(req, timeout):
+            calls.append((req.get_method(), req.full_url,
+                          req.headers.get("Authorization")))
+            return FakeResponse()
+
+        with patch.object(hf.urllib.request, "urlopen", fake_urlopen), \
+                patch.object(hf, "install_doh", lambda: None):
+            hf.set_like("org/repo", "tok", True)
+            hf.set_like("org/repo", "tok", False)
+        self.assertEqual(calls, [
+            ("PUT", "https://huggingface.co/api/models/org/repo/like", "Bearer tok"),
+            ("DELETE", "https://huggingface.co/api/models/org/repo/like", "Bearer tok")])
+        with self.assertRaisesRegex(ValueError, "token"):
+            hf.set_like("org/repo", None, True)
+
+    def test_measured_speeds_keep_the_maximum_and_survive_bad_lines(self):
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "speeds.jsonl"
+            rows = ['{"model": "org/a", "decode_tps": 12.5, "tokens": 100}',
+                    'not json at all',
+                    '{"model": "org/a", "decode_tps": 31.25, "tokens": 200}',
+                    '{"model": "org/b", "decode_tps": 4.0, "tokens": 50}',
+                    '{"model": "", "decode_tps": 99.0}',
+                    '{"model": "org/a"}']
+            path.write_text("\n".join(rows) + "\n")
+            self.assertEqual(hf.measured_speeds(Path(home)),
+                             {"org/a": 31.25, "org/b": 4.0})
+        self.assertEqual(hf.measured_speeds(Path("/nonexistent-home")), {})
+
+
 if __name__ == "__main__":
     unittest.main()
