@@ -4,6 +4,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import psutil
+
 from local_llm import servers
 
 MLX = ("/venv/bin/python -m local_llm.mlxwrap --model org/model --host 127.0.0.1"
@@ -85,6 +87,80 @@ class StaleServerTests(unittest.TestCase):
                 raise AssertionError("a dead server needs no signal")
 
         servers._stop(Gone())
+
+
+class ExternalStopTests(unittest.TestCase):
+    def test_only_the_stack_on_our_ports_is_stopped_serve_first(self):
+        cfg = SimpleNamespace(mlx_port=19797, mlx_small_port=8081)
+        terminated = []
+
+        def fake(cmd, pid):
+            return SimpleNamespace(info={"pid": pid, "cmdline": cmd.split(" "),
+                                   "create_time": 0},
+                                   pid=pid,
+                                   terminate=lambda: terminated.append(pid),
+                                   wait=lambda timeout=None: 0)
+
+        serve = fake("/venv/bin/python -m local_llm serve org/model --approve-configs", 100)
+        worker = fake(MLX, 101)
+        small = fake(MLX.replace("19797", "8081"), 102)
+        other_port = fake(MLX.replace("19797", "9999"), 103)
+        unrelated = fake("/usr/bin/python -m http.server", 104)
+        with patch.object(servers.psutil, "process_iter",
+                          return_value=[serve, worker, small, other_port, unrelated]), \
+                patch.object(servers.time, "sleep", lambda *_: None):
+            count = servers.stop_external(cfg)
+        self.assertEqual(count, 3)
+        self.assertEqual(terminated, [100, 101, 102])   # the serve parent first
+        self.assertNotIn(103, terminated)               # another port survives
+        self.assertNotIn(104, terminated)
+
+    def test_nothing_is_touched_without_workers_on_our_ports(self):
+        cfg = SimpleNamespace(mlx_port=19797, mlx_small_port=8081)
+        serve = SimpleNamespace(
+            info={"pid": 100, "cmdline": ["python", "-m", "local_llm", "serve", "org/model"]},
+            pid=100,
+            terminate=lambda: (_ for _ in ()).throw(AssertionError("must not terminate")))
+        with patch.object(servers.psutil, "process_iter", return_value=[serve]):
+            self.assertEqual(servers.stop_external(cfg), 0)
+
+
+    def test_a_sigterm_immune_serve_is_killed(self):
+        cfg = SimpleNamespace(mlx_port=19797, mlx_small_port=8081)
+        events = []
+        serve = SimpleNamespace(
+            info={"pid": 100, "cmdline": ["python", "-m", "local_llm", "serve", "org/model"]},
+            pid=100,
+            terminate=lambda: events.append("terminate"),
+            wait=lambda timeout=None: (_ for _ in ()).throw(psutil.TimeoutExpired(3)),
+            kill=lambda: events.append("kill"))
+        worker = SimpleNamespace(
+            info={"pid": 101, "cmdline": MLX.split(" ")}, pid=101,
+            terminate=lambda: events.append("worker-term"),
+            wait=lambda timeout=None: 0,
+            kill=lambda: events.append("worker-kill"))
+        with patch.object(servers.psutil, "process_iter", return_value=[serve, worker]), \
+                patch.object(servers.time, "sleep", lambda *_: None):
+            self.assertEqual(servers.stop_external(cfg), 2)
+        self.assertIn("kill", events)                # the stuck serve escalates
+        self.assertNotIn("worker-kill", events)      # a clean worker needs no SIGKILL
+
+
+    def test_a_lone_watchdog_parent_is_stopped_by_its_model(self):
+        cfg = SimpleNamespace(mlx_port=19797, mlx_small_port=8081)
+        events = []
+        serve = SimpleNamespace(
+            info={"pid": 100, "cmdline": ["python", "-m", "local_llm", "serve", "org/model"]},
+            pid=100,
+            terminate=lambda: events.append("terminate"),
+            wait=lambda timeout=None: 0,
+            kill=lambda: None)
+        with patch.object(servers.psutil, "process_iter", return_value=[serve]), \
+                patch.object(servers.time, "sleep", lambda *_: None):
+            # no workers left: only the model match stops the watchdog parent
+            self.assertEqual(servers.stop_external(cfg, model="org/model"), 1)
+            self.assertEqual(servers.stop_external(cfg, model="org/other"), 0)
+        self.assertEqual(events, ["terminate"])
 
 
 if __name__ == "__main__":

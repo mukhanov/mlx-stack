@@ -14,6 +14,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -195,6 +196,45 @@ def _perf(path, request_tracker=None):
     return dict(zip(keys, (*monitor.tail_tokps(path), requests)))
 
 
+class _AdoptedProcess:
+    """A serve process left over from a previous app run, wrapped in the
+    Popen surface StackController uses (poll/terminate/wait)."""
+
+    def __init__(self, pid):
+        self.pid = pid
+        self._proc = psutil.Process(pid)
+        self._returncode = None
+
+    def poll(self):
+        if self._returncode is None:
+            try:
+                if not self._proc.is_running() or self._proc.status() == psutil.STATUS_ZOMBIE:
+                    self._returncode = 0   # the exact exit code is unknowable here
+            except psutil.NoSuchProcess:
+                self._returncode = 0
+        return self._returncode
+
+    def terminate(self):
+        try:
+            self._proc.terminate()
+        except psutil.NoSuchProcess:
+            pass
+
+    def kill(self):
+        try:
+            self._proc.kill()
+        except psutil.NoSuchProcess:
+            pass
+
+    def wait(self, timeout=None):
+        try:
+            self._proc.wait(timeout=timeout)
+        except psutil.TimeoutExpired:
+            raise subprocess.TimeoutExpired("serve", timeout) from None
+        self._returncode = 0
+        return self._returncode
+
+
 class StackController:
     """Models launched by the app remain its foreground children.
 
@@ -208,6 +248,7 @@ class StackController:
                        in hf.scan_installed(cfg.hf_hub) if not downloading]
         self.proc = None
         self.current = None
+        self.state_path = cfg.home / "controller.json"
         self.request_tracker = RequestTracker()
         self.downloads = None
         self.lock = threading.Lock()
@@ -215,6 +256,65 @@ class StackController:
         # a failure from before this app session ran is history
         if _launch_record(cfg).get("stage") == "failed":
             _drop_launch_record(cfg)
+        self._adopt_previous()
+
+    def _adopt_previous(self):
+        self._adopt_recorded()
+        if self.proc is None:
+            self._adopt_marked()
+
+    def _adopt_marked(self):
+        """A lost record must not strand a running stack: an app-spawned
+        serve carries `--app-run <id>`, which no terminal invocation has.
+        Adopt when exactly one marked serve is alive, and re-pin the record."""
+        marked = []
+        try:
+            for proc in psutil.process_iter(("pid", "cmdline")):
+                try:
+                    cmd = proc.info["cmdline"] or []
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+                if "local_llm" in " ".join(cmd) and "serve" in cmd and "--app-run" in cmd:
+                    marked.append((proc, cmd))
+        except psutil.Error:
+            return
+        if len(marked) != 1:
+            return
+        proc, cmd = marked[0]
+        try:
+            if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+                return
+            model = cmd[cmd.index("serve") + 1]
+        except (psutil.NoSuchProcess, psutil.AccessDenied, IndexError):
+            return
+        self.proc = _AdoptedProcess(proc.pid)
+        self.current = model
+        write_json(self.state_path, {"pid": proc.pid, "model": model})
+
+    def _adopt_recorded(self):
+        """A model this app launched outlives an app relaunch as an orphan
+        (PPID 1); without adoption the new API treats it as a foreign stack
+        and Unload/Load stay disabled. Adopt only with our controller.json
+        AND a live `local_llm serve <model>` at exactly that pid — a stack
+        started from a terminal is still never taken over."""
+        try:
+            record = json.loads(self.state_path.read_text())
+            pid, model = int(record["pid"]), str(record["model"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        if not model:
+            return
+        try:
+            proc = psutil.Process(pid)
+            cmdline = proc.cmdline()
+            alive = proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            return
+        if not alive or "local_llm" not in " ".join(cmdline) \
+                or "serve" not in cmdline or model not in cmdline:
+            return
+        self.proc = _AdoptedProcess(pid)
+        self.current = model
 
     def _load_deleted(self):
         try:
@@ -265,10 +365,13 @@ class StackController:
                                             self.cfg.model_settings(model),
                                             freed)
             env = {**os.environ, **self.cfg.model_environment(model, settings)}
+            run_id = uuid.uuid4().hex
             self.proc = subprocess.Popen(
                 [sys.executable, "-m", "local_llm", "serve", model,
-                 "--approve-configs"], env=env)
+                 "--approve-configs", "--app-run", run_id], env=env)
             self.current = model
+            write_json(self.state_path, {"pid": self.proc.pid, "model": model,
+                                         "run": run_id})
             return 202, {"model": model}
 
     def refresh_models(self, downloaded=None):
@@ -297,18 +400,33 @@ class StackController:
             self._save_deleted()
             return 200, {"deleted": model}
 
+    def _drop_state(self):
+        try:
+            self.state_path.unlink()
+        except OSError:
+            pass
+
     def _stop(self):
         if not self.running:
             self.proc = None
             self.current = None
+            # Only a genuinely free stack forgets its record. Erasing it while
+            # the model still ran (a clean shutdown of an unadopted API) used
+            # to strand the stack: the next app run could no longer unload it.
+            if not monitor.port_ok(self.cfg.mlx_port):
+                self._drop_state()
             return True
         self.proc.terminate()
         try:
-            self.proc.wait(timeout=30)
+            self.proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
-            return False
+            # A serve whose main thread sits in an uninterruptible wait never
+            # runs its SIGTERM handler: SIGKILL is the only way out.
+            self.proc.kill()
+            self.proc.wait(timeout=5)
         self.proc = None
         self.current = None
+        self._drop_state()
         return True
 
     def stop_model(self):
@@ -789,6 +907,29 @@ def _make_server(cfg, controller, downloads, images: ImageService | None = None,
                  standalone: StandaloneProxy | None = None) -> ThreadingHTTPServer:
     """Bind the local API before the native window asks for its first snapshot."""
     catalog = ModelCatalog(cfg, downloads, controller.deleted, images)
+    # the last whoami answer per token, refreshed at most every five minutes
+    account = {"token": None, "name": None, "at": 0.0, "error": None}
+
+    def account_status():
+        token = cfg.hf_token
+        if not token:
+            return {"signed_in": False, "name": None}
+        if account["token"] != token or time.time() - account["at"] > 300:
+            try:
+                account["name"] = hf.whoami(token).get("name")
+                account["error"] = None
+            except urllib.error.HTTPError as exc:
+                account["name"] = None
+                account["error"] = (f"the saved token was rejected (HTTP {exc.code})"
+                                    " — sign in again")
+            except (OSError, urllib.error.URLError, ValueError) as exc:
+                account["error"] = f"could not verify the token: {exc}"
+            account["token"] = token
+            account["at"] = time.time()
+        body = {"signed_in": account["name"] is not None, "name": account["name"]}
+        if account["error"]:
+            body["error"] = account["error"]
+        return body
     if images is not None:
         images.proxy_release = standalone.release if standalone else None
 
@@ -823,6 +964,8 @@ def _make_server(cfg, controller, downloads, images: ImageService | None = None,
                 self.reply(200, snapshot(cfg, controller, images))
             elif url.path == "/downloads":
                 self.reply(200, downloads.all_progress())
+            elif url.path == "/account":
+                self.reply(200, account_status())
             elif url.path == "/settings":
                 model = urllib.parse.parse_qs(url.query).get("model", [None])[0]
                 if model:
@@ -870,7 +1013,8 @@ def _make_server(cfg, controller, downloads, images: ImageService | None = None,
                 return
             if self.path not in ("/run", "/delete", "/download", "/pause",
                                  "/resume", "/cancel", "/settings", "/stop",
-                                 "/rollback", "/like", "/favorite"):
+                                 "/rollback", "/favorite", "/stop-external",
+                                 "/account/login", "/account/logout", "/account/likes/refresh"):
                 self.send_error(404)
                 return
             try:
@@ -899,31 +1043,54 @@ def _make_server(cfg, controller, downloads, images: ImageService | None = None,
                     self.reply(400, {"error": str(exc)})
                     return
                 self.reply(200, _context_settings(cfg, model))
-            elif not isinstance(model, str):
+            elif not isinstance(model, str) and not self.path.startswith(("/account/", "/stop-external")):
                 self.reply(400, {"error": "expected a model name"})
             elif self.path == "/run":
                 self.reply(*controller.start(
                     model, payload.get("config_write_consent") is True))
             elif self.path == "/delete":
                 self.reply(*controller.delete(model))
-            elif self.path == "/like":
-                if not cfg.hf_token:
-                    self.reply(409, {"error": "add a Hugging Face token in Tools first"})
-                    return
-                liked = payload.get("liked") is True
-                try:
-                    hf.set_like(model, cfg.hf_token, liked)
-                except urllib.error.HTTPError as exc:
-                    self.reply(502, {"error": f"Hugging Face like failed: HTTP {exc.code}"})
-                    return
-                except (OSError, urllib.error.URLError, ValueError) as exc:
-                    self.reply(502, {"error": f"Hugging Face like failed: {exc}"})
-                    return
-                catalog.note_like(model, liked)
-                self.reply(200, {"liked": liked})
             elif self.path == "/favorite":
                 favorite = payload.get("favorite") is True
                 self.reply(200, {"favorites": set_favorite(cfg.home, model, favorite)})
+            elif self.path == "/account/login":
+                token = str(payload.get("token") or "").strip()
+                if not token:
+                    self.reply(400, {"error": "paste a Hugging Face token first"})
+                    return
+                try:
+                    info = hf.whoami(token)
+                except urllib.error.HTTPError as exc:
+                    self.reply(401, {"error": f"Hugging Face rejected this token (HTTP {exc.code})"})
+                    return
+                except (OSError, urllib.error.URLError, ValueError) as exc:
+                    self.reply(502, {"error": f"could not reach Hugging Face: {exc}"})
+                    return
+                # validate first, persist second: a rejected token never lands on disk
+                path = cfg.home / "hf-token"
+                path.write_text(token + "\n")
+                os.chmod(path, 0o600)
+                account["token"] = token
+                account["name"] = info.get("name")
+                account["at"] = time.time()
+                self.reply(200, {"signed_in": True, "name": info.get("name")})
+            elif self.path == "/account/logout":
+                try:
+                    (cfg.home / "hf-token").unlink()
+                except FileNotFoundError:
+                    pass
+                account["token"] = account["name"] = None
+                account["at"] = 0.0
+                self.reply(200, {"signed_in": False})
+            elif self.path == "/account/likes/refresh":
+                catalog.refresh_likes()
+                self.reply(200, {"refreshed": True})
+            elif self.path == "/stop-external":
+                if controller.running:
+                    self.reply(409, {"error": "use Unload for the app's own model"})
+                else:
+                    self.reply(200, {"stopped": servers.stop_external(
+                        cfg, model=_main_model(cfg))})
             elif self.path == "/stop":
                 self.reply(*controller.stop_model())
             elif self.path == "/pause":

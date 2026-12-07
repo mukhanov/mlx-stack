@@ -113,6 +113,10 @@ def main(argv: list[str] | None = None) -> int:
         if "--approve-configs" in rest:
             os.environ[clients.CONFIG_CONSENT_ENV] = "1"
             rest = [arg for arg in rest if arg != "--approve-configs"]
+        if "--app-run" in rest:
+            # provenance marker for StackController's adoption, not a setting
+            i = rest.index("--app-run")
+            del rest[i:i + 2]
         if not rest or "/" not in rest[0]:
             raise SystemExit(
                 "   usage: local-llm serve <org/model> [quant] [--approve-configs]")
@@ -393,7 +397,12 @@ def run_serve(cfg: Config, model: str, quant: str | None = None) -> int:
           f" http://{HOST}:{cfg.proxy_port}; stop with Ctrl-C or SIGTERM",
           flush=True)
     try:
-        stop.wait()
+        # On macOS an infinite lock wait never runs the SIGTERM handler
+        # (lock acquisition is not signal-interruptible there), which used to
+        # make an orphaned serve unkillable except with SIGKILL. Wake every
+        # second so the handler's stop.set() is seen.
+        while not stop.wait(1):
+            pass
     finally:
         # also on SIGHUP: the app-log hook turns it into SystemExit
         log.info("serve: stopping the stack")

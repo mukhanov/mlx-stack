@@ -152,7 +152,7 @@ class LocalAPITests(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertEqual(body["error"], "no agent configuration backups")
 
-    def test_favorite_and_like_routes(self):
+    def test_favorite_route(self):
         status, body = self.call("POST", "/favorite", {"model": "org/a", "favorite": True})
         self.assertEqual((status, body), (200, {"favorites": ["org/a"]}))
         saved = json.loads((Path(os.environ["MLX_STACK_HOME"]) / "favorites.json").read_text())
@@ -160,18 +160,32 @@ class LocalAPITests(unittest.TestCase):
         status, body = self.call("POST", "/favorite", {"model": "org/a", "favorite": False})
         self.assertEqual((status, body), (200, {"favorites": []}))
 
-        # no token in the isolated home: a clear 409, no network attempt
+    def test_account_login_validates_persists_and_logs_out(self):
+        import urllib.error
+        home = Path(os.environ["MLX_STACK_HOME"])
         with patch.dict(os.environ) as env:
             env.pop("HF_TOKEN", None)
             env.pop("HUGGINGFACE_HUB_TOKEN", None)
-            status, body = self.call("POST", "/like", {"model": "org/a", "liked": True})
-            self.assertEqual(status, 409)
-            self.assertIn("token", body["error"])
-            with patch.object(widget.hf, "set_like") as like:
-                env["HF_TOKEN"] = "tok"
-                status, body = self.call("POST", "/like", {"model": "org/a", "liked": True})
-                self.assertEqual((status, body), (200, {"liked": True}))
-                like.assert_called_once_with("org/a", "tok", True)
+            status, body = self.call("GET", "/account")
+            self.assertEqual((status, body["signed_in"]), (200, False))
+            # a rejected token is never written to disk
+            with patch.object(widget.hf, "whoami",
+                              side_effect=urllib.error.HTTPError("u", 401, "m", {}, None)):
+                status, _body = self.call("POST", "/account/login", {"token": "bad"})
+                self.assertEqual(status, 401)
+            self.assertFalse((home / "hf-token").exists())
+            with patch.object(widget.hf, "whoami",
+                              return_value={"name": "tester", "type": "user"}):
+                status, body = self.call("POST", "/account/login", {"token": "good"})
+                self.assertEqual((status, body), (200, {"signed_in": True, "name": "tester"}))
+                status, body = self.call("GET", "/account")
+                self.assertEqual((body["signed_in"], body["name"]), (True, "tester"))
+            token_file = home / "hf-token"
+            self.assertEqual(token_file.read_text().strip(), "good")
+            self.assertEqual(token_file.stat().st_mode & 0o777, 0o600)
+            status, body = self.call("POST", "/account/logout", {})
+            self.assertEqual(body["signed_in"], False)
+            self.assertFalse(token_file.exists())
 
     def test_the_catalog_answers_with_annotated_rows(self):
         with patch.dict(os.environ) as env:
@@ -193,6 +207,24 @@ class LocalAPITests(unittest.TestCase):
             self.assertIsNone(row["liked"])          # no token: unknown, not an error
             self.assertFalse(row["favorite"])
             self.assertIsNone(row["measured_tps"])
+            self.assertIn("released_at", row)
+            self.assertIn("downloaded_at", row)
+
+    def test_likes_refresh_route(self):
+        status, body = self.call("POST", "/account/likes/refresh", {})
+        self.assertEqual((status, body), (200, {"refreshed": True}))
+
+    def test_stop_external_route(self):
+        with patch.object(widget.servers, "stop_external", return_value=2) as stop:
+            status, body = self.call("POST", "/stop-external", {})
+            self.assertEqual((status, body), (200, {"stopped": 2}))
+        stop.assert_called_once()
+
+    def test_stop_unloads_instead_of_starting_a_download(self):
+        # /stop once fell through to downloads.start(): the model kept
+        # running and the answer was {"downloaded": …}.
+        status, body = self.call("POST", "/stop", {"model": "org/a"})
+        self.assertEqual((status, body), (200, {"stopped": True}))
 
     def test_malformed_requests_are_rejected(self):
         conn = HTTPConnection(HOST, self.port, timeout=10)

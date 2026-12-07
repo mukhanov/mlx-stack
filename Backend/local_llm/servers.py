@@ -18,6 +18,8 @@ import urllib.error
 import urllib.request
 from functools import cache
 
+import psutil
+
 from . import hf, monitor, proxy, ui
 from .applog import log, logs_dir
 from .config import LOCAL_ALIAS
@@ -92,6 +94,68 @@ def stop_stale(cfg) -> bool:
     if found:
         time.sleep(1)   # the port is released as the process goes down
     return found
+
+
+def stop_external(cfg, model=None) -> int:
+    """Stop a stack this app does not own, at the user's explicit request
+    (the Models banner's Stop stack button, confirmed in the UI).
+
+    Only processes of this stack on OUR ports are signalled — a model server
+    the user runs for something else, on another port, survives. The
+    `local_llm serve` parent of that stack goes down too (first), or its
+    watchdog resurrects the workers; it is matched by the served model when
+    the workers are already dead. Returns how many processes were signalled."""
+    ports = {str(cfg.mlx_port), str(cfg.mlx_small_port)}
+
+    def worker_port(cmd):
+        if "--port" not in cmd:
+            return None
+        try:
+            return cmd[cmd.index("--port") + 1]
+        except IndexError:
+            return None
+
+    serves, workers = [], []
+    try:
+        for proc in psutil.process_iter(("pid", "cmdline")):
+            try:
+                cmd = proc.info["cmdline"] or []
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+            joined = " ".join(cmd)
+            if "local_llm" in joined and "serve" in cmd:
+                serves.append((proc, cmd))
+            elif ("local_llm.mlxwrap" in joined or "llama-server" in joined
+                  or "mlx_lm.server" in joined) and worker_port(cmd) in ports:
+                workers.append(proc)
+    except psutil.Error:
+        pass
+    # a serve counts when its workers occupy our ports, or when it serves the
+    # model the port had — the case where the workers are already dead and
+    # only the watchdog is left to resurrect them
+    parents = [proc for proc, cmd in serves if workers or (model and model in cmd)]
+    signalled = []
+    for proc in parents + workers:
+        try:
+            proc.terminate()
+            signalled.append(proc)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    for proc in signalled:
+        # A serve stuck in an uninterruptible wait ignores SIGTERM; without
+        # this escalation its watchdog simply resurrects the stack.
+        try:
+            proc.wait(timeout=3)
+        except psutil.TimeoutExpired:
+            try:
+                proc.kill()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    if signalled:
+        time.sleep(1)   # the ports release as the processes go down
+    return len(signalled)
 
 
 def _stop(proc) -> None:

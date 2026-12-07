@@ -1,5 +1,6 @@
 """Launch settings: what the app's form may save, and the clamps that keep
 a model inside this machine's RAM."""
+import json
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -86,6 +87,7 @@ class ClampTests(unittest.TestCase):
         # Loading medgemma over a resident model used to clamp max_ctx with
         # the old model's weights still counted: the server then enforced a
         # 4228-token KV budget while the form had forecast ~65K.
+        import tempfile
         import threading
         cfg = SimpleNamespace(hf_hub=Path("hub"), mlx_port=19797,
                               model_settings=lambda _m: dict(VALID),
@@ -104,15 +106,149 @@ class ClampTests(unittest.TestCase):
             seen["reclaim"] = reclaimable_bytes
             return dict(values)
 
-        with patch.object(widget, "_main_model", return_value="org/loaded"), \
-                patch.object(widget, "_unload_headroom",
-                             return_value=(70 * GB, 70 * GB)), \
-                patch.object(widget, "_safe_model_settings", side_effect=fake_safe), \
-                patch.object(widget.subprocess, "Popen"), \
-                patch.object(widget.monitor, "port_ok", return_value=False):
-            status, _body = controller.start("org/next", config_write_consent=True)
-        self.assertEqual(status, 202)
-        self.assertEqual(seen["reclaim"], 70 * GB)
+        with tempfile.TemporaryDirectory() as home:
+            controller.state_path = Path(home) / "controller.json"
+            with patch.object(widget, "_main_model", return_value="org/loaded"), \
+                    patch.object(widget, "_unload_headroom",
+                                 return_value=(70 * GB, 70 * GB)), \
+                    patch.object(widget, "_safe_model_settings", side_effect=fake_safe), \
+                    patch.object(widget.subprocess, "Popen") as popen, \
+                    patch.object(widget.monitor, "port_ok", return_value=False):
+                popen.return_value.pid = 4242
+                status, _body = controller.start("org/next", config_write_consent=True)
+            self.assertEqual(status, 202)
+            self.assertEqual(seen["reclaim"], 70 * GB)
+            # the ownership record lets the next app run adopt this stack back
+            record = json.loads(controller.state_path.read_text())
+            self.assertEqual((record["pid"], record["model"]), (4242, "org/next"))
+            self.assertEqual(len(record["run"]), 32)
+
+
+class StackAdoptionTests(unittest.TestCase):
+    """An app relaunch must not strand the model it launched: the orphaned
+    serve process (PPID 1) is adopted back, a terminal stack is not."""
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home, True)
+        self.cfg = SimpleNamespace(home=self.home, hf_hub=Path("hub"),
+                                   deleted_path=self.home / "deleted-models.json",
+                                   mlx_port=19797)
+
+    def _fake_process(self, cmdline, alive=True):
+        return SimpleNamespace(cmdline=lambda: cmdline,
+                               is_running=lambda: alive,
+                               status=lambda: "running",
+                               terminate=lambda: None,
+                               wait=lambda timeout=None: None)
+
+    def test_an_orphaned_app_stack_is_adopted_and_stoppable(self):
+        (self.home / "controller.json").write_text('{"pid": 4242, "model": "org/a"}')
+        fake = self._fake_process(["python", "-m", "local_llm", "serve",
+                                   "org/a", "--approve-configs"])
+        with patch.object(widget.psutil, "Process", return_value=fake):
+            controller = widget.StackController(self.cfg)
+            self.assertEqual(controller.current, "org/a")
+            self.assertTrue(controller.running)
+            self.assertTrue(controller.can_switch)
+            status, _body = controller.stop_model()
+        self.assertEqual(status, 200)
+        self.assertFalse((self.home / "controller.json").exists())
+
+    def test_foreign_or_dead_processes_are_not_adopted(self):
+        (self.home / "controller.json").write_text('{"pid": 4242, "model": "org/a"}')
+        foreign = self._fake_process(["python", "-m", "http.server"])
+        with patch.object(widget.psutil, "Process", return_value=foreign), \
+                patch.object(widget.psutil, "process_iter", return_value=[]):
+            controller = widget.StackController(self.cfg)
+            self.assertIsNone(controller.proc)
+        dead = self._fake_process(["python", "-m", "local_llm", "serve", "org/a"],
+                                  alive=False)
+        with patch.object(widget.psutil, "Process", return_value=dead), \
+                patch.object(widget.psutil, "process_iter", return_value=[]):
+            controller = widget.StackController(self.cfg)
+            self.assertIsNone(controller.proc)
+        # no record at all: a terminal stack stays untouched
+        (self.home / "controller.json").unlink()
+        with patch.object(widget.psutil, "process_iter", return_value=[]):
+            controller = widget.StackController(self.cfg)
+        self.assertIsNone(controller.proc)
+        self.assertIsNone(controller.current)
+
+    def _marked_process(self, pid=4343, model="org/a", marked=True):
+        cmd = (["python", "-m", "local_llm", "serve", model]
+               + (["--app-run", "abc"] if marked else []))
+        return SimpleNamespace(pid=pid,
+                               info={"pid": pid, "cmdline": cmd},
+                               cmdline=lambda: cmd,
+                               is_running=lambda: True,
+                               status=lambda: "running")
+
+    def test_a_marked_serve_is_adopted_even_without_a_record(self):
+        fake = self._marked_process()
+        with patch.object(widget.psutil, "process_iter", return_value=[fake]), \
+                patch.object(widget.psutil, "Process", return_value=fake):
+            controller = widget.StackController(self.cfg)
+            self.assertEqual(controller.current, "org/a")
+            self.assertTrue(controller.running)
+            self.assertTrue(controller.can_switch)
+        record = json.loads((self.home / "controller.json").read_text())
+        self.assertEqual(record, {"pid": 4343, "model": "org/a"})
+
+    def test_an_unmarked_serve_is_not_adopted_without_a_record(self):
+        fake = self._marked_process(marked=False)
+        with patch.object(widget.psutil, "process_iter", return_value=[fake]):
+            controller = widget.StackController(self.cfg)
+            self.assertIsNone(controller.proc)
+
+    def test_a_stuck_serve_is_killed_after_the_grace_period(self):
+        import subprocess
+        path = self.home / "controller.json"
+        path.write_text('{"pid": 4242, "model": "org/a"}')
+        controller = widget.StackController.__new__(widget.StackController)
+        controller.cfg = self.cfg
+        controller.state_path = path
+        controller.current = "org/a"
+        calls = []
+        controller.proc = SimpleNamespace(
+            poll=lambda: None,
+            terminate=lambda: calls.append("terminate"),
+            kill=lambda: calls.append("kill"),
+            wait=lambda timeout=None: None if calls.count("kill") else (
+                _ for _ in ()).throw(subprocess.TimeoutExpired("serve", 10)))
+        self.assertTrue(controller._stop())
+        self.assertEqual(calls, ["terminate", "kill"])
+        self.assertFalse(path.exists())
+
+    def test_an_idle_api_never_erases_ownership_of_a_live_stack(self):
+        path = self.home / "controller.json"
+        path.write_text('{"pid": 4242, "model": "org/a"}')
+        controller = widget.StackController.__new__(widget.StackController)
+        controller.cfg = self.cfg
+        controller.state_path = path
+        controller.proc = None
+        controller.current = None
+        with patch.object(widget.monitor, "port_ok", return_value=True):
+            self.assertTrue(controller._stop())
+        self.assertTrue(path.exists())      # a live stack keeps its owner
+        with patch.object(widget.monitor, "port_ok", return_value=False):
+            self.assertTrue(controller._stop())
+        self.assertFalse(path.exists())     # a free stack forgets it
+
+    def test_can_switch_covers_owned_idle_and_external_stacks(self):
+        controller = widget.StackController.__new__(widget.StackController)
+        controller.cfg = self.cfg
+        controller.current = None
+        with patch.object(widget.monitor, "port_ok", return_value=False):
+            controller.proc = None
+            self.assertTrue(controller.can_switch)      # idle, port free
+        with patch.object(widget.monitor, "port_ok", return_value=True):
+            controller.proc = None
+            self.assertFalse(controller.can_switch)     # external stack owns the port
+            controller.proc = SimpleNamespace(poll=lambda: None)
+            self.assertTrue(controller.can_switch)      # my own model is running
 
 
 if __name__ == "__main__":
