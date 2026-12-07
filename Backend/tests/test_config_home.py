@@ -290,5 +290,16 @@ class FavoritesTests(unittest.TestCase):
             self.assertEqual(favorites(home), {"org/b"})
 
 
+    def test_release_dates_merge_and_persist(self):
+        from local_llm.config import note_release_dates, release_dates
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            note_release_dates(home, {"org/a": "2025-11-04", "org/b": None})
+            self.assertEqual(release_dates(home), {"org/a": "2025-11-04"})
+            note_release_dates(home, {"org/b": "2026-01-01"})
+            self.assertEqual(release_dates(home),
+                             {"org/a": "2025-11-04", "org/b": "2026-01-01"})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -69,6 +69,27 @@ def set_favorite(home: Path, model: str, favorite: bool) -> list[str]:
     return sorted(current)
 
 
+def release_dates(home: Path) -> dict[str, str]:
+    """HF createdAt per repo, remembered for offline catalog rows."""
+    try:
+        blob = json.loads((home / "repo-dates.json").read_text())
+        return {k: v for k, v in blob.items()
+                if isinstance(k, str) and isinstance(v, str)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def note_release_dates(home: Path, dates: dict) -> None:
+    """Merge freshly seen release dates; writes only on a real change."""
+    fresh = {k: v for k, v in dates.items() if v}
+    if not fresh:
+        return
+    known = release_dates(home)
+    if all(known.get(k) == v for k, v in fresh.items()):
+        return
+    write_json(home / "repo-dates.json", {**known, **fresh})
+
+
 def write_json(path: Path, data) -> None:
     """Replace the file atomically: nothing ever reads a half-written one."""
     path.parent.mkdir(parents=True, exist_ok=True)

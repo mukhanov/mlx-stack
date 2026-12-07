@@ -87,7 +87,7 @@ def fetch_page(skip: int = 0, limit: int = 50, token: str | None = None,
             url = f"{_HUB}/api/models?author=mlx-community&pipeline_tag={tag}"
         else:
             url = f"{_HUB}/api/models?filter=mlx,{tag}"
-        url += f"&sort=downloads&direction=-1&limit={limit}&skip={skip}"
+        url += f"&sort=downloads&direction=-1&limit={limit}&skip={skip}&full=true"
         if search:
             url += f"&search={urllib.parse.quote(search)}"
         req = urllib.request.Request(url, headers={"accept": "application/json"})
@@ -96,7 +96,9 @@ def fetch_page(skip: int = 0, limit: int = 50, token: str | None = None,
         with urllib.request.urlopen(req, timeout=20) as r:
             models = json.loads(r.read().decode())
         out += [{"id": m.get("id", ""), "downloads": m.get("downloads", 0),
-                 "likes": m.get("likes", 0)} for m in models if m.get("id")]
+                 "likes": m.get("likes", 0),
+                 "created_at": (m.get("createdAt") or "")[:10] or None}
+                for m in models if m.get("id")]
     out.sort(key=lambda m: -m["downloads"])
     return out
 
@@ -946,17 +948,25 @@ def model_kv_per_token(hf_hub: Path, repo: str) -> float | None:
     return 2 * kvh * hd * layers * 2
 
 
-def set_like(repo: str, token: str | None, liked: bool) -> None:
-    """PUT/DELETE /api/models/<repo>/like. The pinned huggingface_hub ships
-    unlike() but no like(); this endpoint is the stable public one."""
+def downloaded_at(hf_hub: Path, repo: str) -> str | None:
+    """ISO date the repository first appeared on disk (APFS birth time of
+    models--org--name); None for repos that are not here."""
+    try:
+        born = (hf_hub / f"models--{repo.replace('/', '--')}").stat().st_birthtime
+    except (OSError, AttributeError):
+        return None
+    return time.strftime("%Y-%m-%d", time.localtime(born)) if born else None
+
+
+def whoami(token: str | None) -> dict:
+    """The HF account behind a token; raises on an invalid one. Used to
+    validate sign-ins before the token is stored."""
     if not token:
-        raise ValueError("add a Hugging Face token in Tools first")
+        raise ValueError("a Hugging Face token is required")
     install_doh()
-    req = urllib.request.Request(f"{_HUB}/api/models/{repo}/like",
-                                 method="PUT" if liked else "DELETE")
-    req.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(req, timeout=20) as r:
-        r.read()
+    from huggingface_hub import HfApi   # lazy, like the other hub calls
+    info = HfApi(token=token).whoami()
+    return {"name": info.get("name"), "type": info.get("type")}
 
 
 def liked_models(token: str | None) -> set[str]:

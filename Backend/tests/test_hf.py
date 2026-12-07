@@ -120,10 +120,11 @@ class DiskUsageTests(unittest.TestCase):
 
 
 class LikeAndSpeedTests(unittest.TestCase):
-    def test_like_uses_the_public_endpoint_with_the_token(self):
-        calls = []
+    def test_listings_carry_release_dates_and_disks_download_dates(self):
+        import json
+        import time
 
-        class FakeResponse:
+        class R:
             def __enter__(self):
                 return self
 
@@ -131,22 +132,29 @@ class LikeAndSpeedTests(unittest.TestCase):
                 return False
 
             def read(self):
-                return b""
+                return json.dumps([{"id": "org/a", "downloads": 5, "likes": 2,
+                                    "createdAt": "2025-11-04T12:34:56.000Z"}]).encode()
 
-        def fake_urlopen(req, timeout):
-            calls.append((req.get_method(), req.full_url,
-                          req.headers.get("Authorization")))
-            return FakeResponse()
-
-        with patch.object(hf.urllib.request, "urlopen", fake_urlopen), \
+        with patch.object(hf.urllib.request, "urlopen", lambda *a, **k: R()), \
                 patch.object(hf, "install_doh", lambda: None):
-            hf.set_like("org/repo", "tok", True)
-            hf.set_like("org/repo", "tok", False)
-        self.assertEqual(calls, [
-            ("PUT", "https://huggingface.co/api/models/org/repo/like", "Bearer tok"),
-            ("DELETE", "https://huggingface.co/api/models/org/repo/like", "Bearer tok")])
+            page = hf.fetch_page()
+        self.assertTrue(page)
+        self.assertEqual(page[0]["created_at"], "2025-11-04")
+        with tempfile.TemporaryDirectory() as hub:
+            repo = Path(hub) / "models--org--a"
+            repo.mkdir()
+            self.assertEqual(hf.downloaded_at(Path(hub), "org/a"),
+                             time.strftime("%Y-%m-%d",
+                                           time.localtime(repo.stat().st_birthtime)))
+            self.assertIsNone(hf.downloaded_at(Path(hub), "org/missing"))
+
+    def test_whoami_validates_the_account(self):
+        with patch("huggingface_hub.HfApi.whoami",
+                   return_value={"name": "nmukhanov", "type": "user"}), \
+                patch.object(hf, "install_doh", lambda: None):
+            self.assertEqual(hf.whoami("tok")["name"], "nmukhanov")
         with self.assertRaisesRegex(ValueError, "token"):
-            hf.set_like("org/repo", None, True)
+            hf.whoami(None)
 
     def test_measured_speeds_keep_the_maximum_and_survive_bad_lines(self):
         with tempfile.TemporaryDirectory() as home:

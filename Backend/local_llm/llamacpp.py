@@ -17,8 +17,8 @@ from pathlib import Path
 from . import ui
 from .config import stack_home
 
-_LLAMA_TAG = "b12776"
-_LLAMA_SHA256 = "cb0c5c97a1a4ad50a0d64e228a67694de5c3a876d1ae0077b39e3c2381f3a039"
+_LLAMA_TAG = "b13032"
+_LLAMA_SHA256 = "bd78aa4350c940dbc9b9819acbef32737b8b6b4f6c5364d798f96355828e8cac"
 _ASSET = "llama-{tag}-bin-macos-arm64.tar.gz"
 _DOWNLOAD = "https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{asset}"
 

@@ -10,6 +10,7 @@ import time
 
 from . import applog, hf, llmfit, models, runtimes, ui
 from .config import favorites as load_favorites
+from .config import note_release_dates, release_dates
 
 
 class ModelCatalog:
@@ -41,9 +42,11 @@ class ModelCatalog:
             self._liked_at = time.time()
         return self._liked
 
-    def note_like(self, rid, liked):
-        if self._liked is not None:
-            (self._liked.add if liked else self._liked.discard)(rid)
+    def refresh_likes(self):
+        """The next catalog read refetches liked repos (the user just liked
+        a model in the browser — the only place HF allows it)."""
+        self._liked = None
+        self._liked_at = 0.0
 
     def _annotate(self, rows):
         """User-owned facts beside the external benchmarks: HF like, local
@@ -64,7 +67,11 @@ class ModelCatalog:
         return self.lf
 
     def _row(self, rid, entry=None, downloads=0, likes=0, installed=None,
-             gguf=False):
+             gguf=False, released=None):
+        # llmfit knows the release date offline; HF's createdAt covers repos
+        # too fresh for that catalog (search results, GGUF pages).
+        if not released and entry:
+            released = str(entry.get("release_date") or "")[:10] or None
         size, size_bytes, downloading = "", 0, False
         if installed is not None:
             _rid, size, downloading = installed
@@ -101,6 +108,9 @@ class ModelCatalog:
             "download_rate": progress.get("rate", 0.0),
             "download_paused": progress.get("paused", False),
             "deleted_before": rid in self.deleted,
+            "released_at": released,
+            "downloaded_at": (hf.downloaded_at(self.cfg.hf_hub, rid)
+                              if installed is not None or downloading else None),
             "downloads": int(downloads or 0),
             "likes": int(likes or 0),
             "score": round(rating["score"] if rating else local_score, 1),
@@ -148,7 +158,9 @@ class ModelCatalog:
 
     def _downloaded(self, lf, query):
         installed = hf.scan_installed(self.cfg.hf_hub)
-        rows = {row[0]: self._row(row[0], (lf or {}).get(row[0]), installed=row)
+        dates = release_dates(self.cfg.home)
+        rows = {row[0]: self._row(row[0], (lf or {}).get(row[0]), installed=row,
+                                  released=dates.get(row[0]))
                 for row in installed
                 if not query or query.lower() in row[0].lower()}
         installed_ids = {row[0] for row in installed}
@@ -157,7 +169,7 @@ class ModelCatalog:
         for rid in active_ids - rows.keys():
             if query and query.lower() not in rid.lower():
                 continue
-            row = self._row(rid, (lf or {}).get(rid))
+            row = self._row(rid, (lf or {}).get(rid), released=dates.get(rid))
             progress = self.download_manager.progress(rid)
             row["size_bytes"] = progress["bytes"]
             row["size"] = ui.human_bytes(progress["bytes"]) if progress["bytes"] else ""
@@ -252,7 +264,7 @@ class ModelCatalog:
             live_ids = set()
             error = None
 
-            def add(rid, entry=None, downloads=0, likes=0, live=False):
+            def add(rid, entry=None, downloads=0, likes=0, live=False, created=None):
                 if rid in installed_ids:
                     return
                 if live:
@@ -260,7 +272,8 @@ class ModelCatalog:
                 old = candidates.get(rid)
                 candidates[rid] = (rid, entry or (old[1] if old else None),
                                    downloads or (old[2] if old else 0),
-                                   likes or (old[3] if old else 0))
+                                   likes or (old[3] if old else 0),
+                                   created or (old[4] if old else None))
 
             if query:
                 q = query.lower()
@@ -278,7 +291,9 @@ class ModelCatalog:
                     for item in found:
                         rid = item["id"]
                         add(rid, (lf or {}).get(rid), item["downloads"],
-                            item["likes"], live=True)
+                            item["likes"], live=True, created=item.get("created_at"))
+                    note_release_dates(self.cfg.home,
+                                       {i["id"]: i.get("created_at") for i in found})
                 except Exception as exc:
                     error = f"Hugging Face search failed: {exc}"
             elif fmt == "mlx" and lf:
@@ -292,13 +307,17 @@ class ModelCatalog:
                     for item in page:
                         rid = item["id"]
                         add(rid, (lf or {}).get(rid) if fmt == "mlx" else None,
-                            item["downloads"], item["likes"], live=True)
+                            item["downloads"], item["likes"], live=True,
+                            created=item.get("created_at"))
+                    note_release_dates(self.cfg.home,
+                                       {i["id"]: i.get("created_at") for i in page})
                 except Exception as exc:
                     error = f"Hugging Face catalog failed: {exc}"
                     page = []
 
-            remote = [self._row(rid, entry, downloads, likes, gguf=fmt == "gguf")
-                      for rid, entry, downloads, likes in candidates.values()]
+            remote = [self._row(rid, entry, downloads, likes, gguf=fmt == "gguf",
+                                released=created)
+                      for rid, entry, downloads, likes, created in candidates.values()]
             order = ((lambda row: (-row["downloads"], -row["score"],
                                    row["id"])) if sort == "dl" else
                      (lambda row: (-row["score"], -row["downloads"],
