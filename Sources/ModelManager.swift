@@ -43,6 +43,9 @@ struct ModelInfo: Decodable, Identifiable {
     var favorite: Bool?
     /// Fastest real decode on this Mac (speeds.jsonl), beside the estimate.
     let measuredTps: Double?
+    /// HF createdAt ("2025-11-04") and the day the model landed on disk.
+    let releasedAt: String?
+    let downloadedAt: String?
     // image checkpoints (MFLUX) carry their own facts; nil on text models
     let modality: String?
     let runtime: String?
@@ -722,13 +725,28 @@ final class ModelManagerModel: ObservableObject {
         try Self.requireSuccess(response, data: data)
     }
 
-    func toggleLike(_ item: ModelInfo) async {
-        let target = !(item.liked ?? false)
+    @Published var confirmExternalStop = false
+
+    /// The user confirmed stopping a stack started outside the app. Never
+    /// adopts it: the processes are terminated, not managed.
+    func stopExternalStack() async {
         do {
-            try await postRaw("/like", ["model": item.id, "liked": target])
-            updateRow(item.id) { $0.liked = target }
+            try await postRaw("/stop-external", [:])
         } catch {
             self.error = error.localizedDescription
+        }
+        await reload()
+    }
+
+    /// HF accepts likes only in the browser (anti-spam), so the heart opens
+    /// the repo page — then refreshes our liked mirror once the user had
+    /// time to click there, instead of staying stale until a manual Refresh.
+    func openLikePage(_ item: ModelInfo) {
+        NSWorkspace.shared.open(item.hfURL)
+        Task {
+            try? await Task.sleep(for: .seconds(6))
+            try? await postRaw("/account/likes/refresh", [:])
+            await reload()
         }
     }
 
@@ -790,10 +808,12 @@ struct ModelManagerView: View {
         Binding(get: {
             if let item = model.pendingDelete { return .delete(item) }
             if let item = model.pendingCancel { return .cancelDownload(item) }
+            if model.confirmExternalStop { return .externalStop }
             return nil
         }, set: { _ in
             model.pendingDelete = nil
             model.pendingCancel = nil
+            model.confirmExternalStop = false
         })
     }
 
@@ -819,7 +839,7 @@ struct ModelManagerView: View {
 
     private var imageCatalog: [ModelInfo] {
         guard model.modality.showsImage else { return [] }
-        return model.imageModels.filter { !$0.installed && matches($0) }
+        return model.imageModels.filter { !$0.installed && matches($0) && $0.fits != false }
             .sorted { ($0.fits == true ? 0 : 1, -(($0.imageRating?.score ?? 0) * 1000).rounded(), $0.minRamBytes ?? 0)
                 < ($1.fits == true ? 0 : 1, -(($1.imageRating?.score ?? 0) * 1000).rounded(), $1.minRamBytes ?? 0) }
     }
@@ -868,7 +888,10 @@ struct ModelManagerView: View {
 
     private var visibleCatalog: [ModelInfo] {
         guard model.modality.showsText else { return imageCatalog }
-        return ordered(model.models + imageCatalog, pinFavorites: false)
+        // fits == false means the recommended RAM exceeds this Mac: such
+        // models are never offered, there is nothing to do with them here
+        return ordered((model.models + imageCatalog).filter { $0.fits != false },
+                       pinFavorites: false)
     }
 
     var body: some View {
@@ -893,6 +916,12 @@ struct ModelManagerView: View {
                         }
                         if let error = model.error {
                             ErrorBanner(message: error) { model.dismissError() }
+                        }
+                        if panel.everConnected && !panel.canSwitch {
+                            MonitorNotice(text: "Load and Unload are disabled: a stack started outside MLX Stack is using the model port. Stop it to manage models here; monitoring works either way.",
+                                          actionTitle: "Stop stack…") {
+                                model.confirmExternalStop = true
+                            }
                         }
                         if model.modality.showsImage, let runtime = model.imageRuntime, !runtime.ready {
                             ImageRuntimeBanner(runtime: runtime, model: model)
@@ -950,6 +979,12 @@ struct ModelManagerView: View {
                              primaryButton: .destructive(Text("Cancel Download")) {
                                  Task { await model.confirmCancelDownload(item.id) }
                              }, secondaryButton: .cancel(Text("Keep Downloading")))
+            case .externalStop:
+                return Alert(title: Text("Stop the external stack?"),
+                             message: Text("Model servers started outside MLX Stack (ports 19797 and 8081) will be terminated. No models are deleted. The app can then load and unload models."),
+                             primaryButton: .destructive(Text("Stop stack")) {
+                                 Task { await model.stopExternalStack() }
+                             }, secondaryButton: .cancel())
             }
         }
         .sheet(item: $model.pendingLaunch) { item in
@@ -1091,7 +1126,6 @@ struct ModelManagerView: View {
                                           onDelete: { model.pendingDelete = item })
                         } else {
                             DownloadedModelRow(item: item, model: model, panel: panel,
-                                               navigation: navigation,
                                                selected: item.id == model.selected,
                                                onSelect: { model.selected = item.id },
                                                onDelete: { model.pendingDelete = item })
@@ -1189,7 +1223,7 @@ struct ModelManagerView: View {
                             ImageCatalogRow(item: item, model: model, selected: item.id == model.selected)
                                 .selectableRow("Show model details") { model.selected = item.id }
                         } else {
-                            CatalogModelRow(item: item, model: model, navigation: navigation, selected: item.id == model.selected)
+                            CatalogModelRow(item: item, model: model, selected: item.id == model.selected)
                                 .selectableRow("Show model details") { model.selected = item.id }
                         }
                         Divider().opacity(0.25)
@@ -1292,6 +1326,15 @@ struct ModelManagerView: View {
                         .font(mono(11))
                         .foregroundStyle(C.dim)
                         .lineLimit(2)
+                }
+                let facts = [item.releasedAt.map { "Released \($0)" },
+                             item.downloadedAt.map { "Downloaded \($0)" },
+                             item.measuredTps.map { String(format: "Measured max %.1f tok/s on this Mac", $0) }
+                ].compactMap { $0 }
+                if !facts.isEmpty {
+                    Text(facts.joined(separator: " · "))
+                        .font(mono(11))
+                        .foregroundStyle(C.dim)
                 }
             } else {
                 Text("Select a model to see its rating and settings")
@@ -1756,21 +1799,17 @@ private struct ModelTableHeader: View {
     }
 }
 
-/// HF like, toggled from a row. Without a token the button leads to the
-/// token field in Tools instead of failing.
+/// The heart mirrors the account's HF likes (list_liked_repos) and opens the
+/// repo page. HF refuses likes from scripts (API tokens get 401 there), so
+/// the browser is the only supported way to like — no silent 404s.
 private struct LikeButton: View {
     @ObservedObject var model: ModelManagerModel
-    @ObservedObject var navigation: AppNavigation
     let item: ModelInfo
     private var liked: Bool { item.liked ?? false }
 
     var body: some View {
         Button {
-            if model.hasHfToken {
-                Task { await model.toggleLike(item) }
-            } else {
-                navigation.show(.tools, toolsAnchor: .token)
-            }
+            model.openLikePage(item)
         } label: {
             Image(systemName: liked ? "heart.fill" : "heart")
                 .foregroundStyle(liked ? C.red : C.dim)
@@ -1778,10 +1817,10 @@ private struct LikeButton: View {
         }
         .buttonStyle(.plain)
         .controlSize(.small)
-        .help(model.hasHfToken
-              ? (liked ? "Unlike \(item.id) on Hugging Face" : "Like \(item.id) on Hugging Face")
-              : "Add a Hugging Face token in Tools to like models")
-        .accessibilityLabel(liked ? "Unlike \(item.id)" : "Like \(item.id)")
+        .help(liked
+              ? "Liked on Hugging Face — open the page to manage it"
+              : "Like on Hugging Face: click the heart on the page that opens; this one updates itself")
+        .accessibilityLabel("Open \(item.id) on Hugging Face to like it")
     }
 }
 
@@ -1820,6 +1859,7 @@ private struct ModelDataColumns: View {
             values.append("\(compactCount(item.downloads)) downloads")
             values.append("\(compactCount(item.likes)) likes")
         }
+        if let released = item.releasedAt { values.append(released) }
         return values.joined(separator: " · ")
     }
 
@@ -1951,7 +1991,6 @@ private struct DownloadedModelRow: View {
     let item: ModelInfo
     @ObservedObject var model: ModelManagerModel
     @ObservedObject var panel: PanelModel
-    @ObservedObject var navigation: AppNavigation
     let selected: Bool
     let onSelect: () -> Void
     let onDelete: () -> Void
@@ -1995,11 +2034,16 @@ private struct DownloadedModelRow: View {
                                 }
                             }
                             .controlSize(.small)
-                            .disabled(!panel.canSwitch || panel.modelActionInProgress || model.deleting != nil)
-                            .help(active ? "Stop this model" : "Review settings before loading \(item.id)")
+                            .disabled(!LoadActions.enabled(canSwitch: panel.canSwitch,
+                                                           actionInProgress: panel.modelActionInProgress,
+                                                           deleting: model.deleting != nil))
+                            .help(LoadActions.disabledReason(canSwitch: panel.canSwitch,
+                                                             actionInProgress: panel.modelActionInProgress,
+                                                             deleting: model.deleting != nil)
+                                  ?? (active ? "Stop this model" : "Review settings before loading \(item.id)"))
                             .accessibilityLabel(active ? "Unload \(item.id)" : "Load \(item.id)")
                         }
-                        LikeButton(model: model, navigation: navigation, item: item)
+                        LikeButton(model: model, item: item)
                         FavoriteButton(model: model, item: item)
                         Button(role: .destructive, action: onDelete) {
                             Label("Delete", systemImage: "trash")
@@ -2160,9 +2204,11 @@ private struct ImageCatalogRow: View {
                         Task { await model.download(item) }
                     }
                     .controlSize(.small)
-                    .disabled(busy || item.gated == true && !model.hasHfToken)
+                    .disabled(busy || item.fits == false || (item.gated == true && !model.hasHfToken))
                     .frame(width: modelActionsWidth, alignment: .trailing)
-                    .help(item.gated == true && !model.hasHfToken
+                    .help(item.fits == false
+                          ? "\(item.minRamGB.map { "needs ~\($0) GB RAM" } ?? "Too large") — this Mac has \(model.ramGb) GB. Choose a smaller checkpoint"
+                          : item.gated == true && !model.hasHfToken
                           ? "Accept the license on Hugging Face and save your token in Tools first"
                           : "Download \(humanBytes(item.sizeBytes)) of weights")
                     .accessibilityLabel("Download \(item.title)")
@@ -2264,7 +2310,6 @@ private struct ImageDataColumns: View {
 private struct CatalogModelRow: View {
     let item: ModelInfo
     @ObservedObject var model: ModelManagerModel
-    @ObservedObject var navigation: AppNavigation
     let selected: Bool
 
     private var busy: Bool {
@@ -2294,11 +2339,14 @@ private struct CatalogModelRow: View {
                     .frame(width: modelActionsWidth, alignment: .trailing)
                 } else {
                     HStack(spacing: 6) {
-                        LikeButton(model: model, navigation: navigation, item: item)
+                        LikeButton(model: model, item: item)
                         Button(buttonTitle) {
                             Task { await model.download(item) }
                         }
-                        .disabled(busy)
+                        .disabled(busy || item.fits == false)
+                        .help(item.fits == false
+                              ? "\(ramLabel(item)) needed — this Mac has \(model.ramGb) GB. Choose a smaller quantization"
+                              : "Download \(item.id)")
                         .accessibilityLabel("\(buttonTitle) \(item.id)")
                     }
                     .controlSize(.small)
@@ -2363,11 +2411,13 @@ func plural(_ count: Int, _ noun: String) -> String {
 enum ModelConfirmation: Identifiable {
     case delete(ModelInfo)
     case cancelDownload(ModelInfo)
+    case externalStop
 
     var id: String {
         switch self {
         case .delete(let item): return "delete:" + item.id
         case .cancelDownload(let item): return "cancel:" + item.id
+        case .externalStop: return "external-stop"
         }
     }
 }

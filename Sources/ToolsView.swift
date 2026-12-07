@@ -85,10 +85,15 @@ struct ToolsView: View {
             }
         }
         .sheet(isPresented: $state.editingToken) {
-            TokenSheet(path: (d?.configHome ?? FileManager.default.homeDirectoryForCurrentUser.path + "/.mlx-stack") + "/hf-token") {
+            TokenSheet(path: (d?.configHome ?? FileManager.default.homeDirectoryForCurrentUser.path + "/.mlx-stack") + "/hf-token",
+                       state: state) {
                 state.tokenSaved = true
                 Task { await manager.reload() }
             }
+        }
+        .task {
+            state.port = model.port
+            await state.refreshAccount()
         }
     }
 
@@ -127,7 +132,9 @@ struct ToolsView: View {
                           description: "Small-model role used for background calls", model: model)
             ConfigFileRow(name: "Hugging Face token", path: home + "/hf-token",
                           description: "Gated-model and download credentials",
-                          model: model, secret: true, onSet: { state.editingToken = true })
+                          model: model, secret: true, onSet: { state.editingToken = true },
+                          account: state.account,
+                          onSignOut: { Task { await state.logout() } })
                 .id("hf-token")
             ConfigFileRow(name: "Logs", path: home + "/logs",
                           description: "Backend, proxy and model diagnostics", model: model)
@@ -272,6 +279,9 @@ private struct ConfigFileRow: View {
     var secret = false
     /// Opens the token editor; only the Hugging Face token is editable here.
     var onSet: (() -> Void)? = nil
+    /// The verified HF account for the token row; sign-out deletes the file.
+    var account: HFAccount? = nil
+    var onSignOut: (() -> Void)? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -289,9 +299,13 @@ private struct ConfigFileRow: View {
                     .truncationMode(.middle)
                     .textSelection(.enabled)
                 if secret {
-                    Text(FileManager.default.fileExists(atPath: path) ? "Configured" : "Not configured")
+                    Text(account?.signedIn == true
+                         ? "Signed in as \(account?.name ?? "unknown")"
+                         : (account?.error
+                            ?? (FileManager.default.fileExists(atPath: path)
+                                ? "Token saved, not verified" : "Not signed in")))
                         .font(.callout)
-                        .foregroundStyle(C.cyan)
+                        .foregroundStyle(account?.error != nil ? C.yellow : C.cyan)
                 }
             }
             Spacer()
@@ -299,8 +313,12 @@ private struct ConfigFileRow: View {
                 Link("Create a token", destination: URL(string: "https://huggingface.co/settings/tokens")!)
                     .help("huggingface.co/settings/tokens: a read token is enough")
                 if let onSet {
-                    Button("Set…", action: onSet)
-                        .help("Save the token to \(path); it takes effect immediately")
+                    Button(account?.signedIn == true ? "Change…" : "Sign in…", action: onSet)
+                        .help("Verify the token with Hugging Face and save it to \(path)")
+                }
+                if account?.signedIn == true, let onSignOut {
+                    Button("Sign out", action: onSignOut)
+                        .help("Delete the saved token from \(path)")
                 }
             }
             Button("Show in Finder") { reveal(path) }
@@ -315,9 +333,10 @@ private struct ConfigFileRow: View {
     }
 }
 
-/// Writes the Hugging Face token where the backend reads it on every request.
+/// Validates the token with whoami, then the backend stores it (mode 0600).
 private struct TokenSheet: View {
     let path: String
+    @ObservedObject var state: ToolsState
     let onSaved: () -> Void
     @Environment(\.dismiss) private var dismiss
     @StateObject private var form = TokenForm()
@@ -326,13 +345,14 @@ private struct TokenSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Hugging Face token").font(.headline)
-            Text("Saved to \(path). It takes effect immediately; gated models also need their license accepted on Hugging Face.")
+            Text("Sign in to Hugging Face").font(.headline)
+            Text("The token is verified against your account and saved to \(path). It takes effect immediately; gated models also need their license accepted on Hugging Face.")
                 .font(.callout).foregroundStyle(C.dim)
                 .fixedSize(horizontal: false, vertical: true)
             SecureField("hf_…", text: $form.token)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Hugging Face token")
+                .disabled(form.saving)
             if let failure = form.failure {
                 Text(failure).font(.callout).foregroundStyle(C.red)
             }
@@ -340,9 +360,9 @@ private struct TokenSheet: View {
                 Link("Create a token", destination: URL(string: "https://huggingface.co/settings/tokens")!)
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") { save() }
+                Button(form.saving ? "Signing in…" : "Sign in") { save() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(trimmed.isEmpty)
+                    .disabled(trimmed.isEmpty || form.saving)
             }
         }
         .padding(20)
@@ -351,20 +371,29 @@ private struct TokenSheet: View {
     }
 
     private func save() {
-        let dir = (path as NSString).deletingLastPathComponent
-        do {
-            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-            try trimmed.write(toFile: path, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
-        } catch {
-            form.failure = "Could not save the token: \(error.localizedDescription)"
-            return
+        form.failure = nil
+        form.saving = true
+        Task {
+            do {
+                try await state.login(trimmed)
+            } catch {
+                form.failure = error.localizedDescription
+                form.saving = false
+                return
+            }
+            onSaved()
+            dismiss()
         }
-        onSaved()
-        dismiss()
     }
 }
 
+
+/// The Hugging Face account behind the stored token, from GET /account.
+struct HFAccount: Decodable {
+    let signedIn: Bool
+    let name: String?
+    let error: String?
+}
 
 /// Sheet flags; a class because @State needs the SwiftUI macro plugin, which
 /// a plain swiftc build cannot load (as with ImportForm).
@@ -372,12 +401,50 @@ private struct TokenSheet: View {
 final class ToolsState: ObservableObject {
     @Published var editingToken = false
     @Published var tokenSaved = false
+    @Published var account: HFAccount?
+    var port = 19798
+
+    private func request(_ method: String, _ path: String,
+                         _ body: [String: Any]? = nil) async throws -> HFAccount {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!)
+        request.httpMethod = method
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            struct Failure: Decodable { let error: String }
+            let message = (try? JSONDecoder().decode(Failure.self, from: data).error) ?? "HTTP \(status)"
+            throw NSError(domain: "MLXStack", code: status,
+                          userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(HFAccount.self, from: data)
+    }
+
+    func refreshAccount() async {
+        account = try? await request("GET", "/account")
+    }
+
+    /// The backend validates with whoami before saving; a rejected token
+    /// throws and never reaches the disk.
+    func login(_ token: String) async throws {
+        account = try await request("POST", "/account/login", ["token": token])
+    }
+
+    func logout() async {
+        account = try? await request("POST", "/account/logout")
+    }
 }
 
 @MainActor
 final class TokenForm: ObservableObject {
     @Published var token = ""
     @Published var failure: String?
+    @Published var saving = false
 }
 
 private struct LabeledValue: View {
