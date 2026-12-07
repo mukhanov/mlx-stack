@@ -88,14 +88,16 @@ Image generation needs a second, separate environment with the MFLUX runtime. It
 
 - Browse what is downloaded or search Hugging Face, by format (MLX or GGUF) and by author (mlx-community or everyone), sorted by fit score or by downloads. Each row shows size, downloads, likes and the hardware fit for this Mac: score, quality, speed, context and estimated tokens per second. These values are heuristics, not measured benchmarks.
 - The **Speed** column also shows your own numbers: once a model has completed a real generation here, its fastest sustained decode appears as *measured max* (the tooltip keeps the external estimate). Rates are recorded per request of at least 32 tokens into `~/.mlx-stack/speeds.jsonl`.
-- The **heart** likes/unlikes the repository on Hugging Face through the token from Tools (without a token it opens the token field). The **star** marks a downloaded model as a favorite and pins it to the top of Downloaded; favorites live in `~/.mlx-stack/favorites.json`.
+- The **heart** mirrors your Hugging Face likes and opens the repository page to like or unlike there — HF accepts likes only in the browser, never from scripts. A few seconds after the click the app refreshes its liked set, so the heart fills by itself once you liked the model on the page. The **star** marks a downloaded model as a favorite and pins it to the top of Downloaded; favorites live in `~/.mlx-stack/favorites.json`.
 - Both tables sort by any column: click **Score**, **Model**, **Speed**, **Size** or **RAM** in the header, click again to reverse the direction. The choice is remembered; values a model does not have sort last, and favorites stay pinned. The old Sort picker's *By score* / *By downloads* modes are part of the same state.
+- The metadata line under a model's name ends with its **release date** (llmfit's catalog, or Hugging Face `createdAt` for fresh repositories, cached in `repo-dates.json`). The details panel below adds **Released** and **Downloaded** — the day the checkpoint first landed on this Mac.
+- Only models that fit this Mac's RAM are offered in the catalog (text and image checkpoints alike); oversized models never appear, so there is no dead-end download. Downloaded models always stay listed.
 - MLX repositories are served by `mlx_lm.server`. GGUF repositories are served by llama.cpp's `llama-server`; a macOS arm64 build is selected from GitHub releases on first use and cached by build tag under `~/.mlx-stack/llama.cpp`.
 - Downloads run in the background while the loaded models keep serving. They show percentage, bytes and speed, can be paused, resumed and cancelled, and resume after a restart.
 - Deleted models are remembered and marked in the catalog; they come back only through an explicit download.
 - **Load…** opens the launch parameters: context and prompt cache sized against a shared RAM budget, KV-cache quantization, sampling (temperature, top-p, top-k, min-p), max tokens and the load and client timeouts, with a live forecast of memory use once the cache is full. They are saved per model in `~/.mlx-stack/model-settings.json`; **Defaults** returns to the stack-wide values.
 - Loading shows what is happening right away: the model's row and Monitor show a progress bar with the stage and the elapsed seconds. It fills as the weights come into memory (resident memory against their size on disk), then goes through *Starting helper model* and *Warming up*. A failed start is reported with its reason.
-- Models can be loaded from the window or from the status-bar menu. A stack started from a terminal is shown in Monitor and Tools but never taken over.
+- Models can be loaded from the window or from the status-bar menu. A stack started from a terminal is shown in Monitor and Tools but never taken over; while it occupies the model port, Load/Unload are disabled with the reason and a **Stop stack…** button (confirmed, terminates only that stack's servers on the app's ports). A model the app itself launched survives an app relaunch and is adopted back (via `controller.json` and an `--app-run` process marker), so Unload keeps working.
 
 ## Image generation
 
@@ -147,7 +149,7 @@ Only harness traffic is counted; the watchdog and warm-up probes are excluded. A
 
 - Connection settings for pi, omp, opencode, Claude Code and dsh: launch command, endpoint, model alias and the canonical config path, with *Show in Finder* and *Copy path*.
 - The latest timestamped agent-configuration backup, with *Show in Finder* and *Restore latest backup*. Restoration asks for confirmation before replacing current configs.
-- The stack's own files: model defaults, global context limits, omp roles, the logs folder and the Hugging Face token, which can be entered here (*Set…*) and takes effect immediately.
+- The stack's own files: model defaults, global context limits, omp roles, the logs folder and the Hugging Face account. **Sign in…** validates the token with Hugging Face before saving it (mode 0600, `~/.mlx-stack/hf-token`); the row then shows *Signed in as…*, with *Change…* and *Sign out*.
 
 ⌘1 to ⌘4 switch between Models, Monitor, Studio and Tools; ⌘W closes the window and keeps the app in the status bar, where **Quit MLX Stack** stops the models and quits. The app follows the system appearance, Dark or Light.
 
@@ -290,9 +292,11 @@ Ports and limits are set with environment variables. In the app, the launch para
 ├── image-settings.json     generation settings per image model, resource policy, measured peaks
 ├── context-settings.json   stack-wide context and prompt-cache limits
 ├── launch.json             stage of the model being loaded, removed when it serves
+├── controller.json         ownership record that re-adopts the app's stack after a relaunch
 ├── downloads.json          unfinished downloads
 ├── deleted-models.json     models deleted locally
 ├── favorites.json          starred models, pinned to the top of Downloaded
+├── repo-dates.json         release dates remembered from HF listings
 ├── speeds.jsonl            real decode rates per request, the source of "measured max"
 └── hf-token                Hugging Face token
 ```

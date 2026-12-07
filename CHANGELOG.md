@@ -1,5 +1,65 @@
 # Changelog
 
+## v0.2.1 — 2026-12-07
+
+### Added
+
+- Model dates: the metadata line under a model's name shows its release date
+  (llmfit's `release_date` offline, HF `createdAt` for fresh repositories,
+  cached in `~/.mlx-stack/repo-dates.json`), and the details panel adds
+  *Released* and *Downloaded* (the day the checkpoint first landed on disk,
+  from the snapshot's APFS birth time).
+- Hugging Face sign-in in Tools: the token is validated with `whoami` before
+  it is saved (a rejected token never lands on disk), stored with mode 0600
+  in `~/.mlx-stack/hf-token`, and the row shows the account (*Signed in as…*),
+  *Change…* and *Sign out*. GET `/account`, POST `/account/login` and
+  `/account/logout` back it; the whoami answer is cached per token.
+- The Models catalog offers only what this Mac can serve: models whose
+  recommended RAM exceeds the machine are never listed (text and image
+  checkpoints alike, in every filter mode). Downloaded models always stay
+  listed. No toggle, no dead-end downloads.
+
+### Fixed
+
+- GGUF models with the Qwen4 tokenizer failed to load (`unknown pre-tokenizer
+  type: 'qwen4'`): the bundled llama.cpp was too old. The pinned build moves
+  from b12776 to b13032 (qwen4 support landed in b12969); the new build is
+  verified to load `Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf` and answers
+  `/v1/models`. It downloads automatically on the next GGUF load, the old
+  cached builds stay untouched.
+- Stop stack bounced back: the orphaned serve's watchdog resurrected the
+  model servers after each stop. Two root causes fixed: a serve parked in an
+  uninterruptible `Event.wait()` never runs its SIGTERM handler on macOS
+  (the serve now wakes every second, and both stop paths escalate to SIGKILL
+  after a grace period), and the watchdog parent is now also matched by the
+  served model, so it is stopped even after its workers already died.
+- Unload became a no-op: a route-table edit had dropped the `/stop` branch,
+  so the request fell through to the download handler (answering
+  `{"downloaded": …}`) and the model kept running. The branch is restored and
+  an API test pins the `{"stopped": true}` contract.
+- After an app relaunch the model it had launched was orphaned (PPID 1) and
+  the new API treated it as a foreign stack: **Unload** and **Load…** stayed
+  disabled. Ownership handling is now robust across all cases: the app records
+  `controller.json` on every start, marks each app-spawned serve with an
+  `--app-run <id>` argument and adopts it back by record or by that marker
+  (a terminal stack never has one and is never taken over). The record is
+  deleted only once the stack really stopped or its port is free — a clean
+  shutdown of an unadopted API no longer strands a running model. Disabled
+  buttons explain themselves (a start/stop or deletion in flight, or an
+  external stack with a **Stop stack…** button that terminates the foreign
+  model servers after a confirmation (serve parents first, so the watchdog
+  cannot resurrect them; only this stack's ports are touched). No Terminal
+  commands are needed and none are suggested.
+- Covered by backend adoption/retention tests and a Swift
+  LoadActions state-machine suite.
+- Liking a model failed with `HTTP 404`: Hugging Face deliberately refuses
+  likes from scripts (no PUT route; API tokens get 401 on POST — the stored
+  token itself was valid). The heart no longer calls a doomed endpoint: it
+  shows the account's likes (via `list_liked_repos`) and opens the repo page,
+  the only supported way to like. After the click the app invalidates the
+  liked cache and reloads the catalog a few seconds later, so the heart fills
+  itself once you like the model on the page — no manual Refresh.
+
 ## v0.2.0 — 2026-12-05
 
 ### Added
