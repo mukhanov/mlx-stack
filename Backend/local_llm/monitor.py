@@ -4,10 +4,14 @@ processes, log tails, and the perf state parsed from the servers' logs.
 The tok/s numbers come from TOKPS lines that our mlx_lm.server wrapper
 (local_llm.mlxwrap) prints into ~/.mlx-stack/logs/mlx-server.log and
 ~/.mlx-stack/logs/mlx-small.log ~once a second; GGUF stacks (llama-server)
-have no wrapper — their per-request perf lines are parsed instead."""
+have no wrapper — the request in flight is read from GET /slots and its
+progress lines, and a finished request from its perf summary."""
 import os
 import re
 import socket
+import json
+import time
+import urllib.request
 
 import psutil
 
@@ -138,13 +142,28 @@ _DONE_CONTEXT = re.compile(
     r"(?: \(([\d.]+)s to first\))?")
 _PREFILL_CONTEXT = re.compile(r"Prompt processing progress: \d+/(\d+)")
 
-# llama-server has no TOKPS lines; its per-request perf summaries stand in
-# (format verified on build b11899). The prompt line is checked first —
-# "prompt eval time" contains "eval time" as a substring.
+# llama-server has no TOKPS lines. Its per-request summaries stand in for a
+# finished request (format verified on builds b11899 and b13032); the request
+# in flight is read from GET /slots and from its progress lines, because a
+# summary only appears once the request is over. The prompt line is checked
+# first — "prompt eval time" contains "eval time" as a substring.
 _LLAMA_PRE = re.compile(r"prompt eval time =\s*[\d.]+ ms /\s*(\d+) tokens"
                         r".*?([^\s(,]+) tokens per second")
 _LLAMA_EVAL = re.compile(r"(?<!prompt )eval time =\s*[\d.]+ ms /\s*(\d+)"
                          r" (?:runs|tokens).*?([^\s(,]+) tokens per second")
+# b13032 prefixes slot lines with the slot and the task; older builds log the
+# bare summary.
+_LLAMA_SLOT_LINE = re.compile(r"slot print_timing: id\s+\d+ \| task (\d+) \| (.*)$")
+_LLAMA_DECODING = re.compile(r"n_gen =\s*(\d+), tg =\s*[\d.]+ t/s, tg_3s =\s*([\d.]+) t/s")
+_LLAMA_PREFILL = re.compile(r"prompt processing, n_tokens =\s*(\d+), progress = [\d.]+,"
+                            r" t =\s*[\d.]+ s / ([^\s]+) tokens per second")
+
+# The stack's own probes: the watchdog asks for one token, the warm-up for
+# eight, from a prompt of a few tokens. A harness request carries a system
+# prompt and tool schemas, so it is never this small — the rule mlxwrap
+# applies to MLX traffic from its content.
+_PROBE_PROMPT_TOKENS = 32
+_PROBE_OUTPUT_TOKENS = 8
 
 
 def _llama_perf(data: str):
@@ -207,3 +226,170 @@ def tail_tokps(path: str):
             and context is None and active is None):
         return _llama_perf(data)
     return live[0], live[1], pre[0], pre[1], summary, context, active
+
+
+def _internal_completion(prompt_tokens: int, output_tokens: int) -> bool:
+    """Whether a finished llama-server request was one of the stack's probes."""
+    return (prompt_tokens <= _PROBE_PROMPT_TOKENS
+            and output_tokens <= _PROBE_OUTPUT_TOKENS)
+
+
+def _split_slot_line(line: str):
+    """(task id or None, the rest of the line) of a llama-server log line."""
+    m = _LLAMA_SLOT_LINE.search(line)
+    return (m[1], m[2]) if m else (None, line)
+
+
+def llama_completions(data: str, prompts: dict | None = None) -> int:
+    """How many harness requests finished in a piece of llama-server log.
+    `prompts`, when given, remembers each task's prompt size across calls, so
+    the stack's probes are not counted."""
+    prompts = {} if prompts is None else prompts
+    count = 0
+    for line in data.splitlines():
+        task, rest = _split_slot_line(line)
+        if m := _LLAMA_PRE.search(rest):
+            if task is not None:
+                prompts[task] = int(m[1])
+                if len(prompts) > 256:
+                    prompts.pop(next(iter(prompts)))
+        elif m := _LLAMA_EVAL.search(rest):
+            prompt = prompts.pop(task, None) if task is not None else None
+            if prompt is not None and _internal_completion(prompt, int(m[1])):
+                continue
+            count += 1
+    return count
+
+
+def _llama_last_real(data: str) -> dict | None:
+    """The last finished harness request in a llama-server log tail:
+    {"pre_rate", "rate", "summary", "context"}; probes do not count."""
+    prompts: dict[str, int] = {}
+    pending = None            # the prompt line of the request being finished
+    last = None
+    for line in data.splitlines():
+        task, rest = _split_slot_line(line)
+        if m := _LLAMA_PRE.search(rest):
+            if task is not None:
+                prompts[task] = int(m[1])
+            pending = (int(m[1]), _safe_float(m[2]))
+        elif m := _LLAMA_EVAL.search(rest):
+            prompt = prompts.pop(task, None) if task is not None else None
+            output = int(m[1])
+            if prompt is not None and _internal_completion(prompt, output):
+                pending = None
+                continue
+            base, pre_rate = pending if pending else (0, 0.0)
+            rate = _safe_float(m[2])
+            last = {"pre_rate": pre_rate, "rate": rate,
+                    "summary": f"{output} tokens at {rate:.1f} tok/s",
+                    "context": (prompt if prompt is not None else base) + output}
+            pending = None
+    return last
+
+
+def _llama_last_lines(data: str):
+    """(decoding, prefill): the last progress line of each kind in a
+    llama-server log tail, each as (task, tokens, rate)."""
+    decoding = prefill = None
+    for line in data.splitlines():
+        task, rest = _split_slot_line(line)
+        if task is None:
+            continue
+        if m := _LLAMA_DECODING.search(rest):
+            decoding = (task, int(m[1]), _safe_float(m[2]))
+        elif m := _LLAMA_PREFILL.search(rest):
+            prefill = (task, int(m[1]), _safe_float(m[2]))
+    return decoding, prefill
+
+
+def _slot_prompt(slot: dict) -> int:
+    return int(slot.get("n_prompt_tokens") or 0)
+
+
+def _slot_decoded(slot: dict) -> int:
+    """Tokens a slot has generated; `next_token` is a one-item list."""
+    tokens = slot.get("next_token") or []
+    first = tokens[0] if tokens and isinstance(tokens[0], dict) else {}
+    return int(first.get("n_decoded") or 0)
+
+
+def _slot_is_probe(slot: dict) -> bool:
+    """A busy slot running one of the stack's probes (watchdog, warm-up)."""
+    params = slot.get("params") or {}
+    limit = params.get("n_predict", params.get("max_tokens"))
+    return (_slot_prompt(slot) <= _PROBE_PROMPT_TOKENS
+            and isinstance(limit, (int, float)) and limit <= _PROBE_OUTPUT_TOKENS)
+
+
+class LlamaPerf:
+    """What a llama-server is doing right now, sampled once per snapshot.
+
+    GET /slots says which slot is busy, how large its prompt is and how much
+    it has decoded; the server's progress lines give the rates. The two seq
+    counters advance by one per sample while their phase lasts — the way the
+    MLX wrapper's TOKPS lines do — so a long answer reads as generating on
+    every tick and the context grows with it. One instance per server port."""
+
+    def __init__(self, port: int):
+        self.port = port
+        self.live_seq = 0
+        self.pre_seq = 0
+        self._task = None          # the task last seen busy, and when it was first seen
+        self._seen = 0.0
+        self._decoding_since = None
+        self._context = None       # the last finished request's context
+
+    def _slots(self):
+        try:
+            with urllib.request.urlopen(f"http://{HOST}:{self.port}/slots",
+                                        timeout=1) as r:
+                slots = json.loads(r.read().decode("utf-8", "replace"))
+        except (OSError, ValueError):
+            return None
+        return slots if isinstance(slots, list) else None
+
+    def sample(self, path: str):
+        """The perf tuple of tail_tokps() for a llama-server."""
+        try:
+            data = _tail(path, 16384)
+        except OSError:
+            data = ""
+        slots = self._slots()
+        if slots is None:                  # an older build, or the server is gone
+            return tail_tokps(path)
+        last = _llama_last_real(data)
+        if last:
+            self._context = last["context"]
+        live, pre = (-1, 0.0), (-1, 0.0)
+        context = self._context
+        summary = last["summary"] if last else ""
+        busy = [s for s in slots if isinstance(s, dict) and s.get("is_processing")
+                and not _slot_is_probe(s)]
+        if busy:
+            slot = max(busy, key=lambda s: _slot_prompt(s) + _slot_decoded(s))
+            task = str(slot.get("id_task"))      # the log names it as text too
+            now = time.monotonic()
+            if task != self._task:
+                self._task, self._seen, self._decoding_since = task, now, None
+            prompt = _slot_prompt(slot)
+            processed = int(slot.get("n_prompt_tokens_processed") or 0)
+            decoded = _slot_decoded(slot)
+            context = prompt + decoded
+            decoding, prefill = _llama_last_lines(data)
+            if decoded == 0 and processed < prompt:       # reading the prompt
+                self.pre_seq += 1
+                rate = (prefill[2] if prefill and prefill[0] == task
+                        else processed / max(now - self._seen, 0.001))
+                pre = (self.pre_seq, rate)
+            else:                                        # generating
+                if self._decoding_since is None:
+                    self._decoding_since = (now, decoded)
+                self.live_seq += 1
+                since, then = self._decoding_since
+                rate = (decoding[2] if decoding and decoding[0] == task
+                        else (decoded - then) / max(now - since, 0.001))
+                live = (self.live_seq, rate)
+        else:
+            self._task = None
+        return live[0], live[1], pre[0], pre[1], summary, context, len(busy)

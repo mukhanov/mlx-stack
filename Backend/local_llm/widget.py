@@ -146,7 +146,8 @@ def _launch_failure(cfg, main_up: bool) -> dict | None:
 
 class RequestTracker:
     """Monotonic per-log request counters; reads only bytes appended since the
-    previous snapshot. MLX starts increment active; llama.cpp ends with eval."""
+    previous snapshot. MLX starts increment active; llama.cpp ends with eval
+    (the stack's own probes excluded)."""
     def __init__(self):
         self.samples = {}
         self.lock = threading.Lock()
@@ -161,10 +162,10 @@ class RequestTracker:
             state = self.samples.get(path)
             if state is None:
                 self.samples[path] = {"inode": st.st_ino, "offset": st.st_size,
-                                      "count": 0, "active": 0}
+                                      "count": 0, "active": 0, "prompts": {}}
                 return 0
             if state["inode"] != st.st_ino or st.st_size < state["offset"]:
-                state.update(inode=st.st_ino, offset=0, count=0, active=0)
+                state.update(inode=st.st_ino, offset=0, count=0, active=0, prompts={})
             if st.st_size == state["offset"]:
                 return state["count"]
             try:
@@ -174,7 +175,8 @@ class RequestTracker:
             except OSError:
                 return state["count"]
             state["offset"] = st.st_size
-            for line in data.decode("utf-8", "replace").splitlines():
+            text = data.decode("utf-8", "replace")
+            for line in text.splitlines():
                 if line.startswith("TOKPS active "):
                     try:
                         active = int(line.rsplit(" ", 1)[1])
@@ -183,9 +185,9 @@ class RequestTracker:
                     if active > state["active"]:
                         state["count"] += active - state["active"]
                     state["active"] = active
-                elif ("eval time =" in line
-                      and "prompt eval time" not in line):
-                    state["count"] += 1
+            if "eval time =" in text:      # llama-server: one summary per finished request
+                state["count"] += monitor.llama_completions(
+                    text, state.setdefault("prompts", {}))
             return state["count"]
 
 
@@ -194,6 +196,26 @@ def _perf(path, request_tracker=None):
             "context", "active", "requests")
     requests = request_tracker.count(path) if request_tracker else 0
     return dict(zip(keys, (*monitor.tail_tokps(path), requests)))
+
+
+_LLAMA_PERF: dict[int, monitor.LlamaPerf] = {}
+
+
+def _llama_perf_sampler(cfg) -> monitor.LlamaPerf:
+    """One LlamaPerf per model port: its seq counters must run continuously."""
+    return _LLAMA_PERF.setdefault(cfg.mlx_port, monitor.LlamaPerf(cfg.mlx_port))
+
+
+def _main_perf(cfg, path, request_tracker=None) -> dict:
+    """The main model's perf block. A llama-server is asked for the request
+    in flight; an MLX server's TOKPS lines are read from its log."""
+    if path == servers.LLAMA_LOG:
+        perf = _llama_perf_sampler(cfg).sample(path)
+    else:
+        perf = monitor.tail_tokps(path)
+    requests = request_tracker.count(path) if request_tracker else 0
+    return dict(zip(("live_seq", "live_rate", "pre_seq", "pre_rate", "summary",
+                     "context", "active", "requests"), (*perf, requests)))
 
 
 class _AdoptedProcess:
@@ -750,7 +772,10 @@ def _llm_state(cfg, controller) -> dict:
     an unload would free, and the KV and prompt cache a loaded model may
     still allocate beyond what it uses now."""
     main_log = servers.LLAMA_LOG if _backend() == "llama" else servers.MLX_LOG
-    live, _rate, pre, _prate, _summary, _ctx, active = monitor.tail_tokps(main_log)
+    if main_log == servers.LLAMA_LOG:
+        live, _rate, pre, _prate, _summary, _ctx, active = _llama_perf_sampler(cfg).sample(main_log)
+    else:
+        live, _rate, pre, _prate, _summary, _ctx, active = monitor.tail_tokps(main_log)
     in_flight = bool(active) or (active is None and (live >= 0 or pre >= 0))
     rss = 0
     for _name, p in monitor.watch_procs(cfg.mlx_small_port, cfg.mlx_port):
@@ -905,7 +930,7 @@ def snapshot(cfg, controller, images: ImageService | None = None) -> dict:
         "top_eaters": [{"name": name, "pid": pid, "rss": rss}
                        for rss, pid, name in
                        monitor.top_eaters(3, {p.pid for _, p in procs})],
-        "main": _perf(main_log, controller.request_tracker),
+        "main": _main_perf(cfg, main_log, controller.request_tracker),
         "small": (_perf(servers.MLX_SMALL_LOG, controller.request_tracker)
                   if small_up else None),
         "clients": clients.client_configs(cfg),

@@ -143,7 +143,7 @@ The Monitor follows the loaded model: a loaded or launching text model shows the
 - **Logs**: collapsed by default. Backend errors and launch failures appear at the top with a **Review logs** action.
 - **Image scope**: worker state and memory, the MFLUX runtime, the active generation with its step progress and **Cancel**, queue counts, the last generation's duration and peak memory, and a **Recent generations** table (size, steps, duration, peak) whose rows open in Studio. **Unload worker** frees the image model's memory without leaving the Monitor; system resources stay shared between scopes.
 
-Only harness traffic is counted; the watchdog and warm-up probes are excluded. A watchdog restarts a model server that exits or stops completing requests.
+Only harness traffic is counted; the watchdog and warm-up probes are excluded. On a GGUF stack the context shown is the running request's prompt plus the tokens it has generated so far. A watchdog restarts a model server that exits or stops completing requests.
 
 ## Tools
 
