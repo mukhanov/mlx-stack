@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-VERSION=${1:-0.2.1}
+VERSION=${1:-0.2.2}
 export MACOSX_DEPLOYMENT_TARGET=14.0
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 APP="$ROOT/build/MLX Stack.app"
