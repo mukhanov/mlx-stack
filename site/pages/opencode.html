@@ -1,0 +1,27 @@
+---
+title: OpenCode with a local MLX model
+description: Wire opencode to a local model through MLX Stack's OpenAI-compatible endpoint: the generated opencode.json, model aliases, and the launch command.
+nav: OpenCode
+order: 70
+---
+<h1>OpenCode with a local model</h1>
+<p class="lede">OpenCode uses the OpenAI-compatible API. After a model is loaded, <code>opencode</code> talks to the client proxy on <code>127.0.0.1:4000</code>.</p>
+
+<h2>Start it</h2>
+<pre><code>opencode --model ollmlx/local</code></pre>
+
+<h2>Configuration</h2>
+<table>
+  <tr><th>Path</th><th>Role</th></tr>
+  <tr><td><code>~/.config/opencode/opencode.json</code></td><td>opencode's config file; the harness path becomes a symlink to its canonical copy in <code>~/.mlx-stack/configs</code></td></tr>
+</table>
+<p>An existing regular file is copied to the canonical location on first setup. Other settings in plain JSON are preserved, while MLX Stack updates its own provider entries. opencode JSONC is left unchanged.</p>
+
+<h2>Notes</h2>
+<ul>
+  <li><code>ollmlx/local</code> is an alias for the loaded main model; <code>small</code> targets the helper model. Full repository names are also accepted; anything else is refused with <code>404</code>.</li>
+  <li>Endpoints used: <code>POST /v1/chat/completions</code> and <code>GET /v1/models</code>.</li>
+  <li>Every config write is approved first and backed up transactionally — see <a href="/claude-code.html#config-writes-and-backups">how config writes work</a>.</li>
+</ul>
+
+<p>Also available: <a href="/claude-code.html">Claude Code</a>, <a href="/pi.html">pi</a>, <a href="/omp.html">omp</a>, <a href="/dsh.html">dsh</a>.</p>

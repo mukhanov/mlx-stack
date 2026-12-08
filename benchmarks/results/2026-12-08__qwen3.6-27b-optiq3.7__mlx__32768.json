@@ -1,0 +1,211 @@
+{
+ "schema": "mlx-stack-bench/1",
+ "date": "2026-12-08T13:03:34",
+ "hardware": {
+  "cpu": "Apple M5 Max",
+  "cores": {
+   "total": "18",
+   "performance": "6",
+   "efficiency": "12"
+  },
+  "unified_memory_gib": 128,
+  "macos_version": "27.2.1",
+  "disk_free_gib": 883.0
+ },
+ "backend": {
+  "name": "mlx_lm.server",
+  "versions": {
+   "mlx": "0.32.3",
+   "mlx_lm": "0.32.0",
+   "llama_server": "version: 1.1.1-dev (build 13032, commit 845648f8a)",
+   "llama_binary": "~/.mlx-stack/llama.cpp/llama-b13032/llama-server",
+   "python": "3.12.16"
+  },
+  "port": 19799,
+  "launch_cmd": [
+   "~/.mlx-stack/mlx-stack-venv/bin/python",
+   "-m",
+   "mlx_lm.server",
+   "--model",
+   "lemuralabs/Qwen3.6-27B-Claude-Opus-Reasoning-Distill-v2-abliterated-OptiQ-3.7bpw-mlx",
+   "--host",
+   "127.0.0.1",
+   "--port",
+   "19799",
+   "--max-tokens",
+   "32768",
+   "--temp",
+   "0.0",
+   "--top-p",
+   "1.0",
+   "--top-k",
+   "0",
+   "--min-p",
+   "0.0",
+   "--prefill-step-size",
+   "512",
+   "--prompt-cache-bytes",
+   "2148532224"
+  ],
+  "launch_env": {
+   "HF_HUB_OFFLINE": "1",
+   "HF_HUB_DISABLE_XET": "1"
+  }
+ },
+ "model": {
+  "repo": "lemuralabs/Qwen3.6-27B-Claude-Opus-Reasoning-Distill-v2-abliterated-OptiQ-3.7bpw-mlx",
+  "slug": "qwen3.6-27b-optiq3.7",
+  "backend": "mlx",
+  "quantization": "~3.7 bpw OptiQ (g64, mixed per-layer)",
+  "size_gib": 12.44,
+  "max_position_embeddings": 262144,
+  "note": null
+ },
+ "ctx": 32768,
+ "raw": {
+  "long": {
+   "chunks": 255,
+   "reasoning": "The user has provided a large block of Python code consisting of many similar functions (`process_records_0` through `process_records_199`, though the last one is cut off). Each function follows the same pattern:\n\n1. Takes a list of records (dictionaries with \"id\" and \"value\" keys) and a threshold parameter.\n2. Initializes `total = 0` and `seen` as an integer (which is actually a bug in the code - `seen` should be a set, but it's initialized as an integer like `seen = 5`, `seen = 18`, etc.).\n3. Iterates through each record.\n4. Gets the \"id\" key from the record.\n5. Checks if the key is in `seen` - but since `seen` is an integer, `key in seen` will raise a TypeError because you can't check membership in an integer.\n6. If the record's value is greater than the threshold, it adds `value * multiplier` to total and adds the key to `seen`.\n7. Returns the total.\n\nWait, let me look more carefully at the code. The `seen` variable is initialized as an integer:\n```python",
+   "usage": {
+    "prompt_tokens": 32307,
+    "completion_tokens": 256,
+    "total_tokens": 32563,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "finish": "length",
+   "timings": null,
+   "tool_calls": {},
+   "error": null,
+   "first_reasoning_s": 82.196,
+   "total_s": 98.31,
+   "ttft_s": 82.196,
+   "content_len_chars": 0,
+   "content_sha256_16": "e3b0c44298fc1c14",
+   "content_head": "",
+   "reasoning_len_chars": 973
+  },
+  "short": {
+   "chunks": 257,
+   "reasoning": "The user wants an explanation of how hash maps resolve collisions, covering both chaining and open addressing. Let me write a comprehensive explanation of at least 200 words.\n\nA hash map uses a hash function to map keys to indices in an underlying array. However, since the number of possible keys is typically much larger than the number of available slots in the array, collisions occur when two or more keys hash to the same index. Hash maps employ various strategies to handle these collisions, with the two primary approaches being chaining and open addressing.\n\nChaining resolves collisions by maintaining a linked list (or another data structure like a balanced tree) at each array index. When a collision occurs, the new key-value pair is simply added to the list at that index. During lookup, the hash function determines the correct bucket, and then the list is traversed to find the matching key. Chaining has the advantage that the hash map can hold more elements than the number of buckets, and deletions are straightforward. However, it requires additional memory for the linked list nodes and can degrade to O(n) performance in the worst case when many keys hash to the same bucket.\n\nOpen addressing resolves collisions by probing the array for an empty slot. Instead of storing multiple elements at the same",
+   "usage": {
+    "prompt_tokens": 34,
+    "completion_tokens": 256,
+    "total_tokens": 290,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "finish": "length",
+   "timings": null,
+   "tool_calls": {},
+   "error": null,
+   "first_reasoning_s": 1.068,
+   "total_s": 14.624,
+   "ttft_s": 1.068,
+   "content_len_chars": 0,
+   "content_sha256_16": "e3b0c44298fc1c14",
+   "content_head": "",
+   "reasoning_len_chars": 1323
+  }
+ },
+ "skipped": null,
+ "failed": null,
+ "aborted": null,
+ "contention": {
+  "app_snapshot": {
+   "model": "no model loaded",
+   "small_model": null,
+   "backend": "llama",
+   "uptime_seconds": 0,
+   "launch_error": {
+    "model": "kitaniai/Qwen4-35B-A3B-Uncensored-GGUF",
+    "status": 0,
+    "reason": "the model process ended without reporting"
+   },
+   "ports": {
+    "main": {
+     "label": "llama",
+     "port": 19797,
+     "up": false
+    },
+    "small": {
+     "label": "small",
+     "port": 8081,
+     "up": false
+    },
+    "proxy": {
+     "label": "proxy",
+     "port": 4000,
+     "up": true
+    }
+   }
+  },
+  "owner_generating": false,
+  "owner_state_detail": "main port down",
+  "vm_stat_gib": {
+   "free": 20.65,
+   "active": 40.5,
+   "inactive": 57.91,
+   "speculative": 0.02,
+   "throttled": 0.0,
+   "wired down": 4.83,
+   "purgeable": 0.8,
+   "copy-on-write": 7997.53,
+   "zero filled": 137959.12,
+   "reactivated": 588.08,
+   "purged": 537.04,
+   "stored in compressor": 5.72,
+   "occupied by compressor": 3.2,
+   "tagged": 5.3,
+   "tagged resident": 4.81,
+   "tagged compressed": 0.49,
+   "tag-storage": 4.0,
+   "tag-storage holding tags": 0.27,
+   "tag-storage free": 0.03,
+   "tag-storage non-tag pageable": 3.7,
+   "tag-storage non-tag wired": 0.0
+  },
+  "swap_used_gib": 1.71,
+  "free_plus_inactive_gib": 78.56,
+  "sampled_at": "2026-12-08T13:03:34",
+  "waited_s": 0
+ },
+ "memory_gate": {
+  "ok": true,
+  "free_plus_inactive_gib": 78.55,
+  "needed_gib": 34.44,
+  "weights_gib": 12.44,
+  "kv_estimate_gib": 2.0,
+  "kv_estimate_method": "config: 65536 B/token (full-attn layers only)",
+  "waited_s": 0
+ },
+ "model_load_s": 2.4,
+ "workload": {
+  "long_prompt_target_tokens": 32256,
+  "long_prompt_chars": 98578,
+  "filler": "deterministic repeated Python record-processing blocks (filler_text in bench.py), seed-free; + fixed tail question",
+  "short_prompt": "Explain how a hash map resolves collisions. Cover chaining and open addressing. Write at least 200 words.",
+  "max_tokens": 256,
+  "prompt_note": "prompt sized to ctx-512 tokens, exact count via backend tokenizer (mlx_lm in-process / llama /tokenize)"
+ },
+ "measurements": {
+  "ttft_short_s": 1.068,
+  "ttft_long_s": 82.196,
+  "prompt_tokens": 32307,
+  "completion_tokens_long": 256,
+  "completion_tokens_short": 256,
+  "prefill_tok_s": 393.0,
+  "prefill_method": "prompt_tokens / client TTFT (includes HTTP overhead)",
+  "decode_tok_s": 15.8,
+  "decode_method": "(completion_tokens-1)/(total_s - ttft_s), client stream"
+ },
+ "peak_rss_gib": 12.97,
+ "rss_after_load_gib": 12.97,
+ "swap": {
+  "before_gib": 1.71,
+  "after_gib": 1.71,
+  "delta_gib": 0.0
+ }
+}

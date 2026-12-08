@@ -1,0 +1,29 @@
+---
+title: omp with a local model on your Mac
+description: Run omp on a local model: MLX Stack generates ~/.omp/agent/models.json and config.yml, sets the endpoint and alias, and backs up both.
+nav: OMP
+order: 90
+---
+<h1>omp with a local model</h1>
+<p class="lede">omp uses the OpenAI-compatible API. After a model is loaded, omp talks to the client proxy on <code>127.0.0.1:4000</code>.</p>
+
+<h2>Start it</h2>
+<pre><code>omp --model ollmlx/local</code></pre>
+
+<h2>Configuration</h2>
+<table>
+  <tr><th>Path</th><th>Role</th></tr>
+  <tr><td><code>~/.omp/agent/models.json</code></td><td>models config; becomes a symlink to its canonical copy in <code>~/.mlx-stack/configs</code></td></tr>
+  <tr><td><code>~/.omp/agent/config.yml</code></td><td>agent config; the <code>smol</code> model role is pointed at the helper model</td></tr>
+</table>
+<p>An existing regular file is copied to the canonical location on first setup. Other settings in plain JSON are preserved, while MLX Stack updates its own provider entries.</p>
+
+<h2>Notes</h2>
+<ul>
+  <li>A non-standard omp <code>modelRoles</code> layout needs manual editing.</li>
+  <li><code>ollmlx/local</code> is an alias for the loaded main model; <code>small</code> targets the helper model. Full repository names are also accepted; anything else is refused with <code>404</code>.</li>
+  <li>Endpoints used: <code>POST /v1/chat/completions</code> and <code>GET /v1/models</code>.</li>
+  <li>Every config write is approved first and backed up transactionally — see <a href="/claude-code.html#config-writes-and-backups">how config writes work</a>.</li>
+</ul>
+
+<p>Also available: <a href="/claude-code.html">Claude Code</a>, <a href="/opencode.html">OpenCode</a>, <a href="/pi.html">pi</a>, <a href="/dsh.html">dsh</a>.</p>

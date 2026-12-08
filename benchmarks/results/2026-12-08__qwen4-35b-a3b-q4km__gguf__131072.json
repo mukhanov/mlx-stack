@@ -1,0 +1,229 @@
+{
+ "schema": "mlx-stack-bench/1",
+ "date": "2026-12-08T13:23:35",
+ "hardware": {
+  "cpu": "Apple M5 Max",
+  "cores": {
+   "total": "18",
+   "performance": "6",
+   "efficiency": "12"
+  },
+  "unified_memory_gib": 128,
+  "macos_version": "27.2.1",
+  "disk_free_gib": 879.0
+ },
+ "backend": {
+  "name": "llama-server",
+  "versions": {
+   "mlx": "0.32.3",
+   "mlx_lm": "0.32.0",
+   "llama_server": "version: 1.1.1-dev (build 13032, commit 845648f8a)",
+   "llama_binary": "~/.mlx-stack/llama.cpp/llama-b13032/llama-server",
+   "python": "3.12.16"
+  },
+  "port": 19800,
+  "launch_cmd": [
+   "~/.mlx-stack/llama.cpp/llama-b13032/llama-server",
+   "-m",
+   "~/.cache/huggingface/hub/models--kitaniai--Qwen4-35B-A3B-Uncensored-GGUF/snapshots/4701ec8c1c1ed131546f1d7614e46fdf4d8f3a76/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf",
+   "--host",
+   "127.0.0.1",
+   "--port",
+   "19800",
+   "-c",
+   "131072",
+   "-ngl",
+   "999",
+   "-a",
+   "kitaniai/Qwen4-35B-A3B-Uncensored-GGUF",
+   "--temp",
+   "0.0",
+   "--top-p",
+   "1.0",
+   "--top-k",
+   "0",
+   "--min-p",
+   "0.0",
+   "--n-predict",
+   "32768",
+   "--jinja"
+  ],
+  "launch_env": {}
+ },
+ "model": {
+  "repo": "kitaniai/Qwen4-35B-A3B-Uncensored-GGUF",
+  "slug": "qwen4-35b-a3b-q4km",
+  "backend": "gguf",
+  "quantization": "Q4_K_M",
+  "size_gib": 33.6,
+  "max_position_embeddings": null,
+  "note": "only complete GGUF in the cache"
+ },
+ "ctx": 131072,
+ "raw": {
+  "long": {
+   "chunks": 255,
+   "reasoning": "The user wants a prose description of the code. Let me analyze.\n\nThe code defines many functions `process_records_N(records, threshold=...)` each with a body that:\n- initializes total = 0\n- sets `seen = 5` (an integer, not a set!)\n- loops over records, gets key = rec.get(\"id\")\n- `if key in seen:` — this checks membership in an int, which raises TypeError: argument of type 'int' is not iterable. Actually `key in 5` raises TypeError. So the function raises TypeError on the first iteration... unless records is empty, in which case the loop body never executes and total = 0 is returned.\n\nSo the key insight: `seen` is an int, not a set. `key in seen` → TypeError. So each function raises TypeError for non-empty records. Also `seen.add(key)` would fail with AttributeError.\n\nSo the outputs: TOTAL_0 ... TOTAL_798 are computed at module level, each calling process_records_N with non-empty RECORDS_N (range(5), range(18), etc. — all non-empty). So the module raises TypeError at the first call, TOTAL_0 = process_records_",
+   "usage": {
+    "completion_tokens": 256,
+    "prompt_tokens": 130624,
+    "total_tokens": 130880,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "finish": "length",
+   "timings": {
+    "cache_n": 0,
+    "prompt_n": 130624,
+    "prompt_ms": 120928.325,
+    "prompt_per_token_ms": 0.9257741686060754,
+    "prompt_per_second": 1080.1770387541546,
+    "predicted_n": 256,
+    "predicted_ms": 4122.699,
+    "predicted_per_token_ms": 16.167447058823527,
+    "predicted_per_second": 61.852684370117736
+   },
+   "tool_calls": {},
+   "error": null,
+   "first_reasoning_s": 120.946,
+   "total_s": 125.07,
+   "ttft_s": 120.946,
+   "content_len_chars": 0,
+   "content_sha256_16": "e3b0c44298fc1c14",
+   "content_head": "",
+   "reasoning_len_chars": 1023
+  },
+  "short": {
+   "chunks": 251,
+   "reasoning": "The user wants an explanation of hash map collision resolution, covering chaining and open addressing, at least 200 words. Let me write a thorough, well-organized explanation.\n\nI should cover:\n- What collisions are, why they happen (pigeonhole principle, load factor)\n- Chaining: separate chaining, buckets, linked lists / dynamic arrays, load factor, resize, memory overhead, cache locality, deletion\n- Open addressing: probe sequences, linear probing, quadratic probing, double hashing, tombstones, clustering, load factor limits, resize/rehash, Robin Hood hashing, Swiss tables\n- Comparison / tradeoffs\n- Maybe mention other techniques briefly: robin hood, cuckoo hashing, open addressing with backward shift\n\nLet me write ~500-700 words with headers. Format with markdown headers and some structure. Should be readable.\n\nLet me be accurate on details:\n- Load factor α = n/m (entries per slot for open addressing, entries per bucket for chaining)\n- Linear probing: h(k, i) = (h(k) + i) mod m — primary clustering\n- Quadratic probing: h(k) + c1*i + c2*i² — secondary clustering, avoids primary but",
+   "usage": {
+    "completion_tokens": 256,
+    "prompt_tokens": 46,
+    "total_tokens": 302,
+    "prompt_tokens_details": {
+     "cached_tokens": 13
+    }
+   },
+   "finish": "length",
+   "timings": {
+    "cache_n": 13,
+    "prompt_n": 33,
+    "prompt_ms": 162.9,
+    "prompt_per_token_ms": 4.9363636363636365,
+    "prompt_per_second": 202.5782688766114,
+    "predicted_n": 256,
+    "predicted_ms": 3465.396,
+    "predicted_per_token_ms": 13.589788235294119,
+    "predicted_per_second": 73.58466391719733
+   },
+   "tool_calls": {},
+   "error": null,
+   "first_reasoning_s": 0.354,
+   "total_s": 3.82,
+   "ttft_s": 0.354,
+   "content_len_chars": 0,
+   "content_sha256_16": "e3b0c44298fc1c14",
+   "content_head": "",
+   "reasoning_len_chars": 1099
+  }
+ },
+ "skipped": null,
+ "failed": null,
+ "aborted": null,
+ "contention": {
+  "app_snapshot": {
+   "model": "no model loaded",
+   "small_model": null,
+   "backend": "llama",
+   "uptime_seconds": 0,
+   "launch_error": {
+    "model": "kitaniai/Qwen4-35B-A3B-Uncensored-GGUF",
+    "status": 0,
+    "reason": "the model process ended without reporting"
+   },
+   "ports": {
+    "main": {
+     "label": "llama",
+     "port": 19797,
+     "up": false
+    },
+    "small": {
+     "label": "small",
+     "port": 8081,
+     "up": false
+    },
+    "proxy": {
+     "label": "proxy",
+     "port": 4000,
+     "up": true
+    }
+   }
+  },
+  "owner_generating": false,
+  "owner_state_detail": "main port down",
+  "vm_stat_gib": {
+   "free": 52.26,
+   "active": 33.47,
+   "inactive": 33.58,
+   "speculative": 0.0,
+   "throttled": 0.0,
+   "wired down": 4.62,
+   "purgeable": 0.92,
+   "copy-on-write": 8000.66,
+   "zero filled": 140684.96,
+   "reactivated": 588.12,
+   "purged": 537.32,
+   "stored in compressor": 5.64,
+   "occupied by compressor": 3.16,
+   "tagged": 5.14,
+   "tagged resident": 4.65,
+   "tagged compressed": 0.48,
+   "tag-storage": 4.0,
+   "tag-storage holding tags": 0.27,
+   "tag-storage free": 0.02,
+   "tag-storage non-tag pageable": 3.71,
+   "tag-storage non-tag wired": 0.0
+  },
+  "swap_used_gib": 1.69,
+  "free_plus_inactive_gib": 85.84,
+  "sampled_at": "2026-12-08T13:23:35",
+  "waited_s": 0
+ },
+ "memory_gate": {
+  "ok": true,
+  "free_plus_inactive_gib": 85.84,
+  "needed_gib": 77.6,
+  "weights_gib": 33.6,
+  "kv_estimate_gib": 24.0,
+  "kv_estimate_method": "conservative fallback: 192 KiB/token",
+  "waited_s": 0
+ },
+ "model_load_s": 4.2,
+ "workload": {
+  "long_prompt_target_tokens": 130560,
+  "long_prompt_chars": 394964,
+  "filler": "deterministic repeated Python record-processing blocks (filler_text in bench.py), seed-free; + fixed tail question",
+  "short_prompt": "Explain how a hash map resolves collisions. Cover chaining and open addressing. Write at least 200 words.",
+  "max_tokens": 256,
+  "prompt_note": "prompt sized to ctx-512 tokens, exact count via backend tokenizer (mlx_lm in-process / llama /tokenize)"
+ },
+ "measurements": {
+  "ttft_short_s": 0.354,
+  "ttft_long_s": 120.946,
+  "prompt_tokens": 130624,
+  "completion_tokens_long": 256,
+  "completion_tokens_short": 256,
+  "prefill_tok_s": 1080.2,
+  "prefill_method": "server timings (llama-server prompt_n/prompt_ms)",
+  "decode_tok_s": 62.1,
+  "decode_method": "server timings (predicted_n/predicted_ms)"
+ },
+ "peak_rss_gib": 27.49,
+ "rss_after_load_gib": 23.27,
+ "swap": {
+  "before_gib": 1.69,
+  "after_gib": 1.69,
+  "delta_gib": 0.0
+ }
+}

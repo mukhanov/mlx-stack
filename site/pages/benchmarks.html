@@ -1,0 +1,56 @@
+---
+title: Local LLM benchmarks on Apple Silicon (MLX, GGUF)
+description: Measured decode tok/s, time to first token and memory use for models run through MLX Stack on Apple Silicon Macs, plus how the numbers are collected.
+nav: Benchmarks
+order: 130
+---
+<h1>Local LLM benchmarks on Apple Silicon</h1>
+<p class="lede">Measured numbers from one Mac and one day, with the raw records published next to them: how fast the two serving backends MLX Stack drives — <code>mlx_lm.server</code> (MLX) and <code>llama-server</code> (llama.cpp, GGUF) — answer a short and a long prompt, and how much memory they hold while doing it.</p>
+
+<h2>The machine and the method</h2>
+<ul>
+  <li><strong>Hardware</strong>: Apple M5 Max, 128 GB unified memory, 18 cores (6 performance + 12 efficiency), macOS 27.2.1.</li>
+  <li><strong>Software</strong>: mlx-lm 0.32.0, llama-server build 13032, Python 3.12.16.</li>
+  <li><strong>Workload</strong>: one request at a time, temperature 0. A short prompt of about 20 tokens and a long synthetic prompt that fills the context to 512 tokens below its size; 256 output tokens for each.</li>
+  <li><strong>Measured</strong>: time to first token (TTFT), prompt-processing and generation throughput, the peak resident memory of the server process, and system swap before and after.</li>
+  <li><strong>Condition</strong>: no other model was loaded on the machine during the runs; swap stayed flat at about 1.7 GiB.</li>
+</ul>
+<p>A harness started the servers on private ports with the launch flags the app uses; the app itself was not in the path. Every result file under <a href="https://github.com/mukhanov/mlx-stack/tree/main/benchmarks/results">benchmarks/results</a> carries the launch command, the raw server responses and the machine state sampled before the run.</p>
+
+<h2>Throughput and latency</h2>
+{{BENCHMARKS_TABLE}}
+<p class="fine">TTFT in seconds for the short and the long prompt; prefill and decode in tokens per second; peak RSS of the server process in GiB. llama-server's GPU-wired memory is not fully reflected in its process RSS, so read its RSS as a lower bound.</p>
+
+<h2>Reading it</h2>
+<ul>
+  <li><strong>These are different kinds of models.</strong> The GGUF entry is a 35B mixture-of-experts model with about 3.3B active parameters; the MLX entries are dense 27B and 12B models. The table says what these checkpoints do on this Mac. It is not a like-for-like backend comparison: no dense 27B GGUF was available offline for the run.</li>
+  <li><strong>Long prompts are dominated by prefill.</strong> With the context filled to 64K, the first token took about a minute for the mixture-of-experts GGUF and three to three and a half minutes for the dense 27B MLX models; at 128K the 27B took close to eight minutes. These runs send fresh text every time, so no prompt cache helped; a real agent session re-sends mostly the same prefix, which is why the app sizes a prompt cache in the launch dialog (see <a href="/memory.html">Memory</a>).</li>
+  <li><strong>Memory is mostly the weights.</strong> Resident memory stays nearly flat as the context grows for the MLX servers, which allocate the KV cache lazily; llama-server preallocates it, visible as the step from 8K to 32K. The <a href="/memory.html">memory page</a> explains the forecast the app makes before a load.</li>
+</ul>
+
+<h2>Tool calling and structured output</h2>
+<table>
+  <thead><tr><th>Model</th><th>Backend</th><th class="m">Tool calls</th><th class="m">JSON parsed</th><th class="m">JSON schema-valid</th></tr></thead>
+  <tbody>
+    <tr><td>Qwen4-35B-A3B (Q4_K_M)</td><td>llama.cpp</td><td class="m">10 / 10</td><td class="m">10 / 10</td><td class="m">10 / 10</td></tr>
+    <tr><td>Qwen3.8-27B dense (OptiQ 4-bit)</td><td>MLX</td><td class="m">10 / 10</td><td class="m">10 / 10</td><td class="m">10 / 10</td></tr>
+  </tbody>
+</table>
+<p>At 32K context, temperature 0: ten fixed tool-call prompts in the OpenAI <code>tools</code> shape, and ten requests for a JSON object. A tool call counts when the tool name is right and its arguments parse as JSON with the expected value; a JSON answer counts when it parses, and as schema-valid when it matches a fixed four-field schema. Both servers accepted <code>response_format: json_object</code>. This shows that the request shapes work on these two checkpoints; it is not a quality score, and tool-use support always depends on the loaded model.</p>
+
+<h2>What these numbers are not</h2>
+<ul>
+  <li>Not cross-machine: one M5 Max, one macOS build, one day, one measurement per cell.</li>
+  <li>Not multi-user: one request at a time, no batching, no prompt-cache hits between measured requests.</li>
+  <li>Not quality measurements: speed only.</li>
+  <li>Not the app end to end: the proxy and the app's server wrapper were bypassed, with one documented flag difference for llama.cpp.</li>
+  <li>Not long sessions or several models at once; those workloads are listed as follow-ups.</li>
+</ul>
+
+<h2>Reproduce a number</h2>
+<pre><code>~/.mlx-stack/mlx-stack-venv/bin/python benchmarks/bench.py list
+~/.mlx-stack/mlx-stack-venv/bin/python benchmarks/bench.py run --only qwen4-35b-a3b-q4km --ctx 8192,32768</code></pre>
+<p>The harness starts its own servers on private ports and stops only those. The full method, the flags, and the follow-ups are in <a href="https://github.com/mukhanov/mlx-stack/blob/main/benchmarks/README.md">benchmarks/README.md</a>.</p>
+
+<h2>Your own numbers</h2>
+<p>The app records the fastest sustained decode of every model that completed a real generation on your Mac — <em>measured max</em> in the <a href="/models.html">Models</a> list — and the Monitor shows decode rate, time to first token and context use live while an <a href="/claude-code.html">agent</a> works. Fit scores and tokens-per-second estimates in the catalog are heuristics, not measurements.</p>

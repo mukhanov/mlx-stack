@@ -1,0 +1,211 @@
+{
+ "schema": "mlx-stack-bench/1",
+ "date": "2026-12-08T13:14:43",
+ "hardware": {
+  "cpu": "Apple M5 Max",
+  "cores": {
+   "total": "18",
+   "performance": "6",
+   "efficiency": "12"
+  },
+  "unified_memory_gib": 128,
+  "macos_version": "27.2.1",
+  "disk_free_gib": 880.0
+ },
+ "backend": {
+  "name": "mlx_lm.server",
+  "versions": {
+   "mlx": "0.32.3",
+   "mlx_lm": "0.32.0",
+   "llama_server": "version: 1.1.1-dev (build 13032, commit 845648f8a)",
+   "llama_binary": "~/.mlx-stack/llama.cpp/llama-b13032/llama-server",
+   "python": "3.12.16"
+  },
+  "port": 19799,
+  "launch_cmd": [
+   "~/.mlx-stack/mlx-stack-venv/bin/python",
+   "-m",
+   "mlx_lm.server",
+   "--model",
+   "mlx-community/Qwen3.8-27B-Uncensored-OptiQ-4bit",
+   "--host",
+   "127.0.0.1",
+   "--port",
+   "19799",
+   "--max-tokens",
+   "32768",
+   "--temp",
+   "0.0",
+   "--top-p",
+   "1.0",
+   "--top-k",
+   "0",
+   "--min-p",
+   "0.0",
+   "--prefill-step-size",
+   "512",
+   "--prompt-cache-bytes",
+   "8590983168"
+  ],
+  "launch_env": {
+   "HF_HUB_OFFLINE": "1",
+   "HF_HUB_DISABLE_XET": "1"
+  }
+ },
+ "model": {
+  "repo": "mlx-community/Qwen3.8-27B-Uncensored-OptiQ-4bit",
+  "slug": "qwen3.8-27b-optiq4b",
+  "backend": "mlx",
+  "quantization": "4-bit OptiQ (g64, mixed per-layer)",
+  "size_gib": 18.4,
+  "max_position_embeddings": 262144,
+  "note": null
+ },
+ "ctx": 131072,
+ "raw": {
+  "long": {
+   "chunks": 255,
+   "reasoning": "We need answer user's request: \"Above is a block of Python code. In plain prose, describe what the code does, its inputs and outputs, and any edge cases. Write a detailed answer of at least 200 words.\"\n\nWe need analyze code. It's a huge block defining many functions process_records_0 through process_records_798? Actually last shown process_records_798 starts but cut off? Let's inspect: It defines process_records_0 to process_records_798? The text ends:\ndef process_records_798(records, threshold=60):\n    \"\"\"Fold records above threshold into a running total.\"\"\"\n    total = 0\n    seen\n\nAbove is a block of Python code. In plain prose, describe what the code does, its inputs and outputs, and any edge cases. Write a detailed answer of at least 200 words.\n\nSo code is truncated at process_records_798, incomplete. Need describe what code does. It defines many similar functions, each with default threshold, total=0, seen = integer (not set). Then for rec in records: key=rec.get(\"id\"); if key in seen: continue; if rec.get(\"",
+   "usage": {
+    "prompt_tokens": 130654,
+    "completion_tokens": 256,
+    "total_tokens": 130910,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "finish": "length",
+   "timings": null,
+   "tool_calls": {},
+   "error": null,
+   "first_reasoning_s": 468.978,
+   "total_s": 493.436,
+   "ttft_s": 468.978,
+   "content_len_chars": 0,
+   "content_sha256_16": "e3b0c44298fc1c14",
+   "content_head": "",
+   "reasoning_len_chars": 1028
+  },
+  "short": {
+   "chunks": 254,
+   "reasoning": "We need answer user: \"Explain how a hash map resolves collisions. Cover chaining and open addressing. Write at least 200 words.\" Need produce final with at least 200 words. Need likely concise but detailed. Ensure word count >200. Let's draft around 250-300 words. Include hash function, collisions, chaining: buckets linked lists/arrays, insert/search/delete, load factor, pros/cons. Open addressing: probe sequences linear/quadratic/double hashing, tombstones, clustering, load factor, pros/cons. Maybe mention rehashing. Need at least 200 words. Let's count roughly.\n\nDraft:\n\"A hash map stores key-value pairs in an array indexed by a hash function. Collisions occur when different keys produce same index. Resolution strategies...\n\nChaining: each bucket holds a collection (linked list, dynamic array, tree). Insert appends; search scans bucket; delete removes. Load factor can be high; memory overhead; cache less friendly; if bucket grows can use tree.\n\nOpen addressing: all entries in table; when collision, probe for next available slot using linear probing, quadratic probing, double hashing. Search continues until empty slot or key found",
+   "usage": {
+    "prompt_tokens": 76,
+    "completion_tokens": 256,
+    "total_tokens": 332,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "finish": "length",
+   "timings": null,
+   "tool_calls": {},
+   "error": null,
+   "first_reasoning_s": 13.691,
+   "total_s": 25.284,
+   "ttft_s": 13.691,
+   "content_len_chars": 0,
+   "content_sha256_16": "e3b0c44298fc1c14",
+   "content_head": "",
+   "reasoning_len_chars": 1148
+  }
+ },
+ "skipped": null,
+ "failed": null,
+ "aborted": null,
+ "contention": {
+  "app_snapshot": {
+   "model": "no model loaded",
+   "small_model": null,
+   "backend": "llama",
+   "uptime_seconds": 0,
+   "launch_error": {
+    "model": "kitaniai/Qwen4-35B-A3B-Uncensored-GGUF",
+    "status": 0,
+    "reason": "the model process ended without reporting"
+   },
+   "ports": {
+    "main": {
+     "label": "llama",
+     "port": 19797,
+     "up": false
+    },
+    "small": {
+     "label": "small",
+     "port": 8081,
+     "up": false
+    },
+    "proxy": {
+     "label": "proxy",
+     "port": 4000,
+     "up": true
+    }
+   }
+  },
+  "owner_generating": false,
+  "owner_state_detail": "main port down",
+  "vm_stat_gib": {
+   "free": 17.87,
+   "active": 35.8,
+   "inactive": 65.51,
+   "speculative": 0.02,
+   "throttled": 0.0,
+   "wired down": 4.73,
+   "purgeable": 0.91,
+   "copy-on-write": 7999.39,
+   "zero filled": 139082.76,
+   "reactivated": 588.11,
+   "purged": 537.24,
+   "stored in compressor": 5.63,
+   "occupied by compressor": 3.16,
+   "tagged": 5.24,
+   "tagged resident": 4.75,
+   "tagged compressed": 0.48,
+   "tag-storage": 4.0,
+   "tag-storage holding tags": 0.27,
+   "tag-storage free": 0.01,
+   "tag-storage non-tag pageable": 3.71,
+   "tag-storage non-tag wired": 0.0
+  },
+  "swap_used_gib": 1.71,
+  "free_plus_inactive_gib": 83.38,
+  "sampled_at": "2026-12-08T13:14:43",
+  "waited_s": 0
+ },
+ "memory_gate": {
+  "ok": true,
+  "free_plus_inactive_gib": 83.38,
+  "needed_gib": 46.4,
+  "weights_gib": 18.4,
+  "kv_estimate_gib": 8.0,
+  "kv_estimate_method": "config: 65536 B/token (full-attn layers only)",
+  "waited_s": 0
+ },
+ "model_load_s": 2.4,
+ "workload": {
+  "long_prompt_target_tokens": 130560,
+  "long_prompt_chars": 394964,
+  "filler": "deterministic repeated Python record-processing blocks (filler_text in bench.py), seed-free; + fixed tail question",
+  "short_prompt": "Explain how a hash map resolves collisions. Cover chaining and open addressing. Write at least 200 words.",
+  "max_tokens": 256,
+  "prompt_note": "prompt sized to ctx-512 tokens, exact count via backend tokenizer (mlx_lm in-process / llama /tokenize)"
+ },
+ "measurements": {
+  "ttft_short_s": 13.691,
+  "ttft_long_s": 468.978,
+  "prompt_tokens": 130654,
+  "completion_tokens_long": 256,
+  "completion_tokens_short": 256,
+  "prefill_tok_s": 278.6,
+  "prefill_method": "prompt_tokens / client TTFT (includes HTTP overhead)",
+  "decode_tok_s": 10.4,
+  "decode_method": "(completion_tokens-1)/(total_s - ttft_s), client stream"
+ },
+ "peak_rss_gib": 18.64,
+ "rss_after_load_gib": 18.64,
+ "swap": {
+  "before_gib": 1.71,
+  "after_gib": 1.69,
+  "delta_gib": -0.02
+ }
+}

@@ -1,0 +1,125 @@
+---
+title: LLM memory requirements on Apple Silicon Macs
+description: How much RAM a local model needs on a Mac: weights by quantization, KV cache by context and macOS overhead, with a calculator for common RAM tiers.
+nav: Memory
+order: 40
+---
+<h1>How much memory does a local LLM need?</h1>
+<p class="lede">Before every load, MLX Stack forecasts what the model will claim: weights + KV cache + prompt cache, plus a fixed overhead, against free RAM minus a safety reserve. The launch sheet shows the forecast live and updates it as you move the sliders.</p>
+
+<h2>How the forecast works</h2>
+<ul>
+  <li><strong>Weights</strong>: parameters × bytes per weight, from the quantization table the catalog uses (4-bit ≈ 0.55 bytes/weight, 6-bit ≈ 0.80, 8-bit ≈ 1.05, 16-bit 2.0).</li>
+  <li><strong>KV cache</strong>: bytes per token × context. KV quantization scales it linearly: 8-bit halves it, 4-bit quarters it (0 means 16-bit). When the architecture is known the app uses the exact layer/head geometry; otherwise it falls back to a per-parameter estimate.</li>
+  <li><strong>Prompt cache</strong>: a separate allowance for reusing long prompts, capped at the smaller of 75% of total RAM and 95% of the stack limit (16 GiB by default).</li>
+  <li><strong>Reserve</strong>: every budget subtracts max(2 GiB, 10% of the memory available to the launch) so the Mac keeps room to run.</li>
+</ul>
+<p>Context is clamped between 4096 and 262,144 tokens. Fit scores, RAM forecasts and estimated tokens per second are guidance, not reproducible performance measurements.</p>
+
+<h2>Per-model launch parameters</h2>
+<p><strong>Load…</strong> on a model row opens the launch parameters: context and prompt cache sized against a shared RAM budget, KV-cache quantization, sampling (temperature, top-p, top-k, min-p), max tokens and the load and client timeouts, with a live forecast of memory use once the cache is full. They are saved per model in <code>~/.mlx-stack/model-settings.json</code>; <strong>Defaults</strong> returns to the stack-wide values.</p>
+
+<h2>Estimate it yourself</h2>
+<p>The calculator below combines the launch sheet's budget arithmetic with the catalog's quantization, KV and overhead tables, taking a whole RAM tier as available. It is an estimate, not a measurement — the exact architecture (layers, KV heads, head dimension) shifts the KV term.</p>
+
+<div class="calc" id="calc">
+  <label for="calc-params">Parameters (billions)</label>
+  <input id="calc-params" type="number" min="0.1" max="1000" step="0.1" value="8">
+  <label for="calc-bits">Weight bits</label>
+  <select id="calc-bits">
+    <option value="4" selected>4-bit (~0.55 bytes/weight)</option>
+    <option value="6">6-bit (~0.80)</option>
+    <option value="8">8-bit (~1.05)</option>
+    <option value="16">16-bit (2.0)</option>
+  </select>
+  <label for="calc-kv">KV cache bits (0 = 16-bit)</label>
+  <select id="calc-kv">
+    <option value="0" selected>0 — no KV quantization</option>
+    <option value="8">8-bit</option>
+    <option value="4">4-bit</option>
+  </select>
+  <label for="calc-ctx">Context (tokens)</label>
+  <input id="calc-ctx" type="number" min="4096" max="262144" step="1024" value="32768">
+  <label for="calc-cache">Prompt cache (GiB, 0 = off)</label>
+  <input id="calc-cache" type="number" min="0" max="64" step="1" value="4">
+
+  <div class="row"><span>Weights</span><span id="calc-weights"></span></div>
+  <div class="row"><span>KV cache</span><span id="calc-kvout"></span></div>
+  <div class="row"><span>Prompt cache (cap: min(75% RAM, 15.2 GiB))</span><span id="calc-cacheout"></span></div>
+  <div class="row"><span>Fixed overhead</span><span>0.5 GB</span></div>
+  <div class="row"><span>Total estimate</span><span id="calc-total"></span></div>
+  <div class="row"><span>Largest context on the smallest Mac that fits (4096–262144)</span><span id="calc-ctxcap"></span></div>
+  <div class="fits" id="calc-fits"></div>
+  <p class="note">Estimate using the same heuristic as the app (Sources/MemoryBudget.swift and the catalog's quantization/KV tables). Not a measurement.</p>
+</div>
+
+<p>Image models get the same budget decision: the app compares the estimate (weights at the chosen level, the first-materialization peak, and an activation allowance that grows with the resolution) with what is free, minus the safety margin and the KV cache a loaded text model may still claim. Three policies — <em>Concurrent</em>, <em>Exclusive</em>, <em>Manual</em> — decide whether the text model stays loaded.</p>
+
+<script>
+// Formulas ported from the app's own sources:
+// - Sources/MemoryBudget.swift: scaledKV (kv bits 0 -> 16, linear bits/16),
+//   reserveBytes = max(2 GiB, 10% of the memory available to the launch; the
+//   calculator takes 10% of the tier), baseMaxCache = min(75% of RAM, 95%
+//   of the 16 GiB default MLX_PROMPT_CACHE_BYTES), context clamped to
+//   [4096, 262144].
+// - Backend/local_llm/llmfit.py: _Q_TABLE bytes-per-weight (mlx-4bit 0.55,
+//   Q6_K 0.80, Q8_0 1.05, F16 2.0), coarse KV fallback 0.000008 GB per
+//   (params_B * token), and _mem_gb's fixed +0.5 GB overhead.
+(function () {
+  var BPP = { 4: 0.55, 6: 0.80, 8: 1.05, 16: 2.0 };
+  var RAMS = [16, 24, 32, 48, 64, 96, 128];
+  var GB = Math.pow(2, 30);
+  var KV_PER_TOK_GB = 0.000008; // llmfit coarse fallback, 16-bit KV
+  function $(id) { return document.getElementById(id); }
+  function fmt(gb) {
+    return (gb >= 100 ? Math.round(gb) : gb >= 10 ? Math.round(gb * 10) / 10
+      : Math.round(gb * 100) / 100) + " GB";
+  }
+  function cacheCap(ram) { return Math.min(0.75 * ram, 0.95 * 16); }
+  function calc() {
+    var params = parseFloat($("calc-params").value) || 0;
+    var bits = parseFloat($("calc-bits").value);
+    var kvBits = parseFloat($("calc-kv").value);
+    var ctx = Math.max(4096, parseInt($("calc-ctx").value, 10) || 4096);
+    var cache = Math.max(0, parseFloat($("calc-cache").value) || 0);
+
+    var weights = params * BPP[bits];
+    var kv = KV_PER_TOK_GB * params * ctx * (kvBits === 0 ? 16 : kvBits) / 16;
+    $("calc-weights").textContent = fmt(weights);
+    $("calc-kvout").textContent = fmt(kv);
+
+    var fits = [], smallest = null;
+    for (var i = 0; i < RAMS.length; i++) {
+      var ram = RAMS[i];
+      var cap = cacheCap(ram);
+      var effCache = Math.min(cache, cap);
+      var total = weights + kv + effCache + 0.5;
+      var reserve = Math.max(2, 0.10 * ram);
+      var ok = total <= ram - reserve;
+      fits.push([ram, ok]);
+      if (ok && smallest === null) smallest = { ram: ram, total: total, cap: cap };
+    }
+    var shownCap = Math.min(cache, smallest ? smallest.cap : cacheCap(RAMS[0]));
+    $("calc-cacheout").textContent = fmt(shownCap);
+    $("calc-total").textContent = fmt(weights + kv + shownCap + 0.5);
+
+    // MemoryBudget.contextLimit: (RAM - reserve - weights - cache) / kv-per-token
+    var ctxCap = 262144;
+    if (smallest && kv > 0) {
+      var perTok = KV_PER_TOK_GB * params * (kvBits === 0 ? 16 : kvBits) / 16;
+      var rem = smallest.ram - Math.max(2, 0.10 * smallest.ram) - weights - shownCap;
+      ctxCap = Math.min(262144, Math.max(4096, Math.floor(rem / perTok)));
+    }
+    $("calc-ctxcap").textContent = ctxCap.toLocaleString("en-US") + " tok";
+
+    var html = "";
+    for (var j = 0; j < fits.length; j++) {
+      html += '<span class="chip ' + (fits[j][1] ? "ok" : "no") + '">' + fits[j][0] + " GB</span>";
+    }
+    $("calc-fits").innerHTML = html;
+  }
+  ["calc-params", "calc-bits", "calc-kv", "calc-ctx", "calc-cache"]
+    .forEach(function (id) { $(id).addEventListener("input", calc); });
+  calc();
+})();
+</script>

@@ -1,0 +1,44 @@
+---
+title: MLX Stack releases and changelog
+description: Every MLX Stack release with changelog highlights, download zips and SHA-256 manifests, and the matching Homebrew cask version for macOS on Apple Silicon.
+nav: Releases
+order: 150
+---
+<h1>Releases</h1>
+<p class="lede">Downloads and release notes live on GitHub: <a href="https://github.com/mukhanov/mlx-stack/releases">github.com/mukhanov/mlx-stack/releases</a>. The Homebrew cask tracks the latest release. Full history: <a href="https://github.com/mukhanov/mlx-stack/blob/main/CHANGELOG.md">CHANGELOG.md</a>.</p>
+
+<h2>v0.2.1 — 2026-12-07</h2>
+<h3>Added</h3>
+<ul>
+  <li>Model release dates in the catalog (llmfit's <code>release_date</code>, Hugging Face <code>createdAt</code> for fresh repos), plus <em>Released</em> and <em>Downloaded</em> in the details panel.</li>
+  <li>Hugging Face sign-in in Tools: the token is validated with <code>whoami</code> before it is saved, stored with mode 0600, with <em>Signed in as…</em>, <em>Change…</em> and <em>Sign out</em>.</li>
+  <li>The Models catalog offers only what this Mac can serve: models whose recommended RAM exceeds the machine are never listed; downloaded models always stay listed.</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+  <li>GGUF models with the Qwen4 tokenizer failed to load — the pinned llama.cpp build moves from b12776 to b13032 and downloads automatically on the next GGUF load.</li>
+  <li>Stop stack bounced back: the orphaned serve's watchdog resurrected the model servers; both stop paths now escalate and the watchdog parent is stopped too.</li>
+  <li>Unload became a no-op (a dropped <code>/stop</code> route); restored and pinned by a test.</li>
+  <li>Models launched by the app are adopted back after a relaunch instead of being orphaned; disabled buttons explain themselves.</li>
+  <li>Liking a model failed with HTTP 404 — Hugging Face refuses likes from scripts; the heart now opens the repo page, the only supported way to like.</li>
+</ul>
+
+<h2>v0.2.0 — 2026-12-05</h2>
+<h3>Added</h3>
+<ul>
+  <li>Image generation through MFLUX as a third runtime: the native Studio (text to image, image to image, editing with up to ten references, inpainting, upscaling; real step progress, queue, history).</li>
+  <li>21 MFLUX checkpoints in Models under a type filter, with capabilities, license, size and RAM; community checkpoints and local folders can be registered.</li>
+  <li>A shared memory budget for text and image models with <em>Concurrent</em>, <em>Exclusive</em> and <em>Manual</em> policies; measured peaks replace estimates after the first generation.</li>
+  <li>An OpenAI-compatible Images API on the existing proxy, plus asynchronous jobs with SSE progress, and an stdio MCP server exposing the image queue to coding agents.</li>
+  <li>Monitor adapts to what is loaded — a dedicated image view for image work, with worker state, step progress, queue counts and a Recent generations table.</li>
+</ul>
+<h3>Changed</h3>
+<ul>
+  <li>Both Models tables sort by every column, with the choice remembered; local favorites pin downloaded models.</li>
+  <li>The Speed column shows the fastest decode this machine actually measured ("measured max"), recorded per completed request.</li>
+  <li>After a UX/UI audit: one shared offline card on every screen, gated-model hints, consistent size/speed/port formatting, the standard Edit menu, ⌘W, and the app follows the system appearance (Dark and Light) instead of forcing Dark Mode.</li>
+</ul>
+<h3>Fixed (selection)</h3>
+<ul>
+  <li>A context clamp that used the previous model's resident memory for its whole lifetime (refusing 23K-token prompts); resumable downloads skipping glob-named files; reference thumbnails that could not be reordered; the launcher keeping a stale backend after a rebuild; contradictory Studio memory messages.</li>
+</ul>

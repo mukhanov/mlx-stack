@@ -1,0 +1,150 @@
+/* MLX Stack site — one stylesheet, system fonts, no web fonts, no scripts.
+   Restrained terminal-instrument look: monospaced data, hairline rules,
+   green/amber/red reserved for state. Dark and light follow the system. */
+
+:root {
+  color-scheme: light dark;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  --bg: #f7f9f7;
+  --fg: #1c241f;
+  --muted: #5b6a60;
+  --line: #d5ddd7;
+  --card: #ffffff;
+  --code-bg: #101713;
+  --code-fg: #d9e5dc;
+  --accent: #177c47;
+  --accent-fg: #ffffff;
+  --ok: #177c47;
+  --warn: #946200;
+  --err: #b3261e;
+  --mark: #e5f3e9;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0c1210;
+    --fg: #d8e2dc;
+    --muted: #8a998f;
+    --line: #223028;
+    --card: #111915;
+    --code-bg: #090e0c;
+    --code-fg: #cfe0d4;
+    --accent: #35c07c;
+    --accent-fg: #06130b;
+    --ok: #35c07c;
+    --warn: #d9a53f;
+    --err: #e5695f;
+    --mark: #14231a;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 16px/1.65 var(--sans);
+  -webkit-text-size-adjust: 100%;
+}
+
+.wrap { max-width: 56rem; margin: 0 auto; padding: 0 1.25rem; }
+
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+a:hover { text-decoration: underline; }
+
+
+/* definition lists (troubleshooting) */
+dl { max-width: 46rem; margin: 1rem 0; }
+dt { font-family: var(--mono); font-size: .85rem; margin-top: .95rem; }
+dd { margin: .15rem 0 0; color: var(--muted); max-width: 44rem; }
+
+/* header */
+.site-header { border-bottom: 1px solid var(--line); padding: 1.1rem 0 .9rem; }
+.brand { margin: 0; font-family: var(--mono); font-size: 1.05rem; font-weight: 600; }
+.brand a { color: var(--fg); text-decoration: none; }
+.brand-sub { color: var(--muted); font-weight: 400; font-size: .85rem; margin-left: .6rem; }
+.site-nav { margin-top: .6rem; display: flex; flex-wrap: wrap; gap: .25rem 1.1rem;
+            font-family: var(--mono); font-size: .8rem; }
+.site-nav a { color: var(--muted); text-decoration: none; }
+.site-nav a:hover { color: var(--fg); text-decoration: underline; }
+.site-nav a[aria-current="page"] { color: var(--accent); }
+
+/* content */
+main { padding: 1.8rem 1.25rem 2.5rem; }
+main > .wrap, main.wrap { padding: 0; }
+h1, h2, h3 { font-family: var(--mono); line-height: 1.3; }
+h1 { font-size: 1.6rem; margin: 0 0 .4rem; }
+h2 { font-size: 1.15rem; margin: 2.4rem 0 .6rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: .95rem; margin: 1.6rem 0 .4rem; }
+p { margin: .7rem 0; max-width: 46rem; }
+.lede { font-size: 1.08rem; color: var(--muted); max-width: 44rem; }
+ul, ol { padding-left: 1.4rem; max-width: 46rem; }
+li { margin: .3rem 0; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 2.2rem 0; }
+code { font-family: var(--mono); font-size: .87em; background: var(--mark);
+       padding: .1em .35em; border-radius: 4px; }
+pre { background: var(--code-bg); color: var(--code-fg); border-radius: 8px;
+      padding: .9rem 1.1rem; overflow-x: auto; max-width: 46rem; }
+pre code { background: none; padding: 0; font-size: .84rem; line-height: 1.55; }
+
+/* tables */
+table { border-collapse: collapse; width: 100%; max-width: 46rem; margin: 1rem 0; font-size: .9rem; }
+th, td { border: 1px solid var(--line); padding: .42rem .6rem; text-align: left; vertical-align: top; }
+th { font-family: var(--mono); font-size: .72rem; text-transform: uppercase;
+     letter-spacing: .04em; color: var(--muted); background: var(--card); }
+td.m, th.m { font-family: var(--mono); font-size: .82rem; white-space: nowrap; }
+
+/* cards */
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+        gap: .9rem; margin: 1.2rem 0; max-width: 52rem; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+        padding: .9rem 1rem; }
+.card h3 { margin: 0 0 .35rem; font-size: .82rem; text-transform: uppercase;
+           letter-spacing: .04em; color: var(--accent); }
+.card p { margin: 0; font-size: .92rem; color: var(--muted); max-width: none; }
+
+/* status chips */
+.chip { display: inline-block; font-family: var(--mono); font-size: .72rem;
+        border: 1px solid var(--line); border-radius: 999px; padding: .1rem .55rem;
+        color: var(--muted); }
+.chip.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.chip.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+
+/* figures */
+figure { margin: 1.4rem 0; max-width: 52rem; }
+figure img { max-width: 100%; height: auto; border: 1px solid var(--line);
+             border-radius: 8px; display: block; }
+figcaption { font-family: var(--mono); font-size: .75rem; color: var(--muted); margin-top: .4rem; }
+
+/* pager */
+.pager { display: flex; justify-content: space-between; gap: 1rem; margin-top: 2.6rem;
+         padding-top: 1rem; border-top: 1px solid var(--line);
+         font-family: var(--mono); font-size: .8rem; }
+
+/* footer */
+.site-footer { border-top: 1px solid var(--line); padding: 1.2rem 0 2.2rem;
+               color: var(--muted); font-size: .85rem; }
+.site-footer p { margin: .3rem 0; }
+.fine { font-size: .75rem; font-family: var(--mono); }
+
+/* memory calculator */
+.calc { background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+        padding: 1.1rem 1.2rem; max-width: 34rem; }
+.calc label { display: block; font-family: var(--mono); font-size: .75rem;
+              color: var(--muted); margin: .7rem 0 .15rem; }
+.calc input, .calc select { font: inherit; font-family: var(--mono); font-size: .9rem;
+        width: 100%; max-width: 14rem; padding: .3rem .5rem; color: var(--fg);
+        background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+.calc .row { display: flex; justify-content: space-between; gap: 1rem;
+             font-family: var(--mono); font-size: .85rem; padding: .22rem 0;
+             border-bottom: 1px dashed var(--line); max-width: 34rem; }
+.calc .row:last-of-type { border-bottom: 0; }
+.calc .row span:first-child { color: var(--muted); }
+.calc .fits { display: flex; flex-wrap: wrap; gap: .4rem; margin: .8rem 0 0; }
+.fits .chip.no { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, transparent);
+                text-decoration: line-through; }
+.calc .note { font-size: .75rem; color: var(--muted); margin-top: .8rem; }
+#calc-total { font-weight: 700; }

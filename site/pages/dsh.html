@@ -1,0 +1,27 @@
+---
+title: dsh (DeepSeek Harness) with a local model
+description: Add MLX Stack as a custom model provider in DeepSeek Harness: an OpenAI-completions overlay; nothing inside $DSH_HOME is rewritten.
+nav: DSH
+order: 100
+---
+<h1>dsh with a local model</h1>
+<p class="lede">dsh (DeepSeek Harness) is configured through an overlay: MLX Stack only adds a provider, so nothing in <code>$DSH_HOME</code> is rewritten.</p>
+
+<h2>Start it</h2>
+<pre><code>dsh web --patch ~/.mlx-stack/configs/dsh-ollmlx.yml</code></pre>
+
+<h2>What the overlay adds</h2>
+<p>It declares the custom provider <code>ollmlx</code> with the OpenAI Chat Completions protocol, the base URL of the client proxy (<code>127.0.0.1:4000</code>) and the local key as an <code>Authorization</code> header — no environment variable needed. The same values can be entered in dsh's Web UI via <strong>Settings → Models → Add model provider → Custom model API</strong>.</p>
+
+<figure>
+  <img src="/img/dsh-provider.png" width="720" alt="dsh's model picker showing MLX Stack as a custom provider named ollmlx">
+  <figcaption>dsh's model picker with MLX Stack as a provider</figcaption>
+</figure>
+
+<h2>Notes</h2>
+<ul>
+  <li>Endpoints used: <code>POST /v1/chat/completions</code> and <code>GET /v1/models</code>.</li>
+  <li>Because the overlay only adds a provider, dsh needs no backup/restore step — unlike the symlinked harness configs.</li>
+</ul>
+
+<p>Also available: <a href="/claude-code.html">Claude Code</a>, <a href="/opencode.html">OpenCode</a>, <a href="/pi.html">pi</a>, <a href="/omp.html">omp</a>.</p>

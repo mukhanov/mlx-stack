@@ -1,0 +1,60 @@
+---
+title: MLX Stack troubleshooting: ports, memory, loads
+description: Fixes for connection and port errors, failed or stalled model loads, Metal out-of-memory, Gatekeeper blocks and agent configuration problems.
+nav: Troubleshooting
+order: 120
+---
+<h1>Troubleshooting MLX Stack</h1>
+<p class="lede">Failure modes MLX Stack has actually hit, with their real causes. The app reports load failures with their reason; the Monitor shows backend errors with a <strong>Review logs</strong> action (logs live under <code>~/.mlx-stack/logs</code>).</p>
+
+<h2>Install and Gatekeeper</h2>
+<dl>
+  <dt>macOS blocks the app or its bundled <code>uv</code></dt>
+  <dd>Releases are ad-hoc signed, not Developer ID signed or notarized. Verify the zip against its <code>.sha256</code> manifest, then <code>xattr -dr com.apple.quarantine "/Applications/MLX Stack.app"</code> — see <a href="/install.html#gatekeeper">Install → Gatekeeper</a>. The Homebrew cask performs this step after verifying the archive SHA-256.</dd>
+  <dt><code>brew trust</code> not found</dt>
+  <dd>Your Homebrew is older than the <code>brew trust</code> command; update Homebrew first.</dd>
+</dl>
+
+<h2>First launch</h2>
+<dl>
+  <dt>Setup never finishes</dt>
+  <dd>First launch creates <code>~/.mlx-stack/mlx-stack-venv</code>, obtains Python 3.12 and installs the backend's dependencies — a fresh setup needs internet access. Check <code>~/.mlx-stack/logs</code>.</dd>
+  <dt>A new build still runs the old backend</dt>
+  <dd>The launcher reinstalls <code>local-llm</code> whenever the bundled sources, lockfile or launcher change (fixed in v0.2.0; earlier builds kept the installed package at the same version and path).</dd>
+</dl>
+
+<h2>Downloads</h2>
+<dl>
+  <dt>Download of an image checkpoint failed mid-way</dt>
+  <dd>Downloads are resumable and survive a restart: pause, resume, or restart the app and continue. (v0.2.0 fixed ranged downloads skipping files named by glob patterns — diffusion checkpoints were affected.)</dd>
+  <dt>Gated model refuses to download</dt>
+  <dd>Accept the license on the model's Hugging Face page first, then save the token in <strong>Tools → Sign in…</strong> (validated before it is stored).</dd>
+</dl>
+
+<h2>Loading a model</h2>
+<dl>
+  <dt>Load refused by the memory budget</dt>
+  <dd>The forecast (weights + KV + prompt cache + reserve) does not fit free RAM. Lower the context, quantize the KV cache (4/8-bit), shrink the prompt cache, or unload the small/helper model. The Images API answers <code>409 memory_budget</code> with the reason.</dd>
+  <dt>Metal out-of-memory crash during generation</dt>
+  <dd>The generation thread dies while the HTTP server stays up; the Monitor names the crash and the watchdog restarts the model in place. Preventions that work: lower max context, KV cache bits 4/8, or unload the Small model.</dd>
+  <dt>GGUF model fails with <code>unknown pre-tokenizer type: 'qwen4'</code></dt>
+  <dd>The cached llama.cpp build was too old (b12776). Fixed in v0.2.1 by moving the pinned build to b13032; it downloads automatically on the next GGUF load.</dd>
+  <dt>Long prompts refused (<code>N tokens &gt; M</code>, <code>max tokens must be between 256 and 262144</code>)</dt>
+  <dd>The context was clamped against RAM while the previous model was still resident, so the server enforced a tiny budget for its whole lifetime. Fixed in v0.2.0: the clamp now uses the memory the previous model frees, matching the launch sheet's forecast.</dd>
+  <dt>Model survives "Stop stack"</dt>
+  <dd>An orphaned serve's watchdog resurrected the servers after each stop. Fixed in v0.2.1 (stop paths escalate and the watchdog parent is matched too). A terminal-started stack is never taken over; while it occupies the model port, Load/Unload are disabled with a <strong>Stop stack…</strong> button.</dd>
+  <dt>Registering a checkpoint fails</dt>
+  <dd>Registration requires an MFLUX layout (<code>model_index.json</code>); LLM/VLM conversions are refused with that reason.</dd>
+  <dt>You bring your own llama-server</dt>
+  <dd>Set <code>OLLMLX_LLAMA_SERVER</code> to the binary path; the managed build and its SHA-256 are otherwise pinned by the release and verified before installation.</dd>
+</dl>
+
+<h2>Images API</h2>
+<dl>
+  <dt><code>409 model_not_downloaded</code></dt>
+  <dd>A request never downloads a model — download the checkpoint in Models first.</dd>
+  <dt>Unsupported OpenAI fields rejected with <code>400</code></dt>
+  <dd><code>quality</code>, <code>style</code>, <code>background</code>, <code>moderation</code>, <code>user</code>, <code>partial_images</code> and <code>stream</code> are rejected rather than ignored. MLX Stack extensions: <code>negative_prompt</code>, <code>steps</code>, <code>guidance</code>, <code>seed</code>, <code>quantize</code>, <code>image_strength</code>, <code>unload_llm</code>.</dd>
+</dl>
+
+<p>Still stuck? <a href="https://github.com/mukhanov/mlx-stack/issues">File an issue</a> with the log files from <code>~/.mlx-stack/logs</code>.</p>

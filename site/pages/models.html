@@ -1,0 +1,42 @@
+---
+title: Supported models: MLX and GGUF on Apple Silicon
+description: Which models MLX Stack runs: MLX repositories via mlx_lm.server, GGUF via llama-server, and MFLUX image checkpoints, with the RAM each one needs.
+nav: Models
+order: 30
+---
+<h1>Supported models in MLX Stack</h1>
+<p class="lede">Language models through MLX (<code>mlx_lm.server</code>) or llama.cpp (<code>llama-server</code>), image models through MFLUX. The catalog is Hugging Face.</p>
+
+<h2>How the catalog works</h2>
+<ul>
+  <li>Browse what is downloaded or search Hugging Face, by format (MLX or GGUF) and by author (mlx-community or everyone), sorted by fit score or by downloads. Each row shows size, downloads, likes and the hardware fit for this Mac: score, quality, speed, context and estimated tokens per second. <strong>These values are heuristics, not measured benchmarks.</strong></li>
+  <li>Once a model has completed a real generation, its fastest sustained decode appears as <em>measured max</em> in the Speed column. Rates are recorded per request of at least 32 tokens into <code>~/.mlx-stack/speeds.jsonl</code>.</li>
+  <li>Only models that fit this Mac's RAM are offered in the catalog — text and image checkpoints alike. Oversized models never appear, so there is no dead-end download. Downloaded models always stay listed.</li>
+  <li>GGUF repositories are served by llama.cpp; a macOS arm64 build is selected from GitHub releases on first use and cached under <code>~/.mlx-stack/llama.cpp</code>.</li>
+  <li>Downloads run in the background while loaded models keep serving. They show percentage, bytes and speed, can be paused, resumed and cancelled, and resume after a restart. Deleted models are remembered and come back only through an explicit download.</li>
+</ul>
+
+<h2>Image checkpoints</h2>
+<p>Models → <strong>Image</strong> lists the MFLUX checkpoints. Each row shows what the checkpoint can do, the license, the size and the RAM it needs; a licensed (gated) model needs the license accepted on Hugging Face and the token saved in Tools first.</p>
+
+<table>
+  <tr><th>Checkpoint</th><th>Modes</th><th class="m">Steps</th><th>License</th><th class="m">Needs about</th></tr>
+  <tr><td>FLUX.2 klein 4B</td><td>text → image, image → image, edit with up to 10 references</td><td class="m">4</td><td>Apache-2.0</td><td class="m">13 GB at 4-bit (measured 10 GB)</td></tr>
+  <tr><td>FLUX.2 klein 9B / base 4B / base 9B</td><td>the same; base models take guidance</td><td class="m">4 / 50</td><td>Apache-2.0 (4B) / FLUX Non-Commercial</td><td class="m">32 GB and up</td></tr>
+  <tr><td>FLUX 3 Image Klein (+ Base)</td><td>text → image, edit with up to 10 references</td><td class="m">16 / 50</td><td>FLUX Kommunity License</td><td class="m">32 GB and up</td></tr>
+  <tr><td>Z-Image Turbo, Z-Image</td><td>text → image, image → image</td><td class="m">9 / 50</td><td>Apache-2.0</td><td class="m">48 GB (checkpoint stored in fp32)</td></tr>
+  <tr><td>Qwen-Image 2.1 (+ Turbo)</td><td>text → image, image → image, edit with up to 10 references and masks</td><td class="m">40 / 8</td><td>Qwen Research License</td><td class="m">48 GB and up</td></tr>
+  <tr><td>Qwen-Image 2512, Qwen-Image Edit 2509/2511</td><td>text → image; edits with up to 3 references</td><td class="m">20</td><td>Apache-2.0</td><td class="m">64 GB (58 GB checkpoints)</td></tr>
+  <tr><td>Krea 2 Turbo</td><td>text → image, image → image</td><td class="m">8</td><td>Krea 2 Community License</td><td class="m">48 GB</td></tr>
+  <tr><td>FLUX.1 schnell / dev / Krea dev</td><td>text → image, image → image</td><td class="m">4 / 25</td><td>Apache-2.0 / FLUX.1-dev Non-Commercial</td><td class="m">48 GB</td></tr>
+  <tr><td>FLUX.1 Kontext dev</td><td>instruction edits of one image</td><td class="m">25</td><td>FLUX.1-dev Non-Commercial</td><td class="m">48 GB</td></tr>
+  <tr><td>FLUX.1 Fill dev</td><td>inpainting and outpainting with a mask</td><td class="m">25</td><td>FLUX.1-dev Non-Commercial</td><td class="m">48 GB</td></tr>
+  <tr><td>SeedVR2 3B / 7B</td><td>upscaling 2×–4×</td><td class="m">—</td><td>Apache-2.0</td><td class="m">24 GB</td></tr>
+</table>
+
+<p>Sizes and RAM figures are estimates; the row in the app has the exact download size. Each checkpoint carries an image-fit rating (quality, speed, fit, use case) — a heuristic from the checkpoint's own facts, calibrated on an M5 Max. After the first generation the measured seconds per step replace the estimate.</p>
+
+<h2>Registering a local checkpoint</h2>
+<p><em>Import model…</em> in the image catalog header registers community checkpoints, <code>mflux-save</code> outputs and local folders. Registration requires an MFLUX layout (<code>model_index.json</code>) and refuses LLM/VLM conversions with that reason — for example prompt-rewriting models, which cannot generate images.</p>
+
+<p>Image models share the unified memory with text models; see <a href="/memory.html">memory requirements</a> for the forecast and the three loading policies.</p>

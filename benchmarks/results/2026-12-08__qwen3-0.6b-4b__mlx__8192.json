@@ -1,0 +1,211 @@
+{
+ "schema": "mlx-stack-bench/1",
+ "date": "2026-12-08T12:49:18",
+ "hardware": {
+  "cpu": "Apple M5 Max",
+  "cores": {
+   "total": "18",
+   "performance": "6",
+   "efficiency": "12"
+  },
+  "unified_memory_gib": 128,
+  "macos_version": "27.2.1",
+  "disk_free_gib": 883.0
+ },
+ "backend": {
+  "name": "mlx_lm.server",
+  "versions": {
+   "mlx": "0.32.3",
+   "mlx_lm": "0.32.0",
+   "llama_server": "version: 1.1.1-dev (build 13032, commit 845648f8a)",
+   "llama_binary": "~/.mlx-stack/llama.cpp/llama-b13032/llama-server",
+   "python": "3.12.16"
+  },
+  "port": 19799,
+  "launch_cmd": [
+   "~/.mlx-stack/mlx-stack-venv/bin/python",
+   "-m",
+   "mlx_lm.server",
+   "--model",
+   "mlx-community/Qwen3-0.6B-4bit",
+   "--host",
+   "127.0.0.1",
+   "--port",
+   "19799",
+   "--max-tokens",
+   "32768",
+   "--temp",
+   "0.0",
+   "--top-p",
+   "1.0",
+   "--top-k",
+   "0",
+   "--min-p",
+   "0.0",
+   "--prefill-step-size",
+   "512",
+   "--prompt-cache-bytes",
+   "940572672"
+  ],
+  "launch_env": {
+   "HF_HUB_OFFLINE": "1",
+   "HF_HUB_DISABLE_XET": "1"
+  }
+ },
+ "model": {
+  "repo": "mlx-community/Qwen3-0.6B-4bit",
+  "slug": "qwen3-0.6b-4b",
+  "backend": "mlx",
+  "quantization": "4-bit (g64)",
+  "size_gib": 0.33,
+  "max_position_embeddings": 40960,
+  "note": "small model"
+ },
+ "ctx": 8192,
+ "raw": {
+  "long": {
+   "chunks": 256,
+   "reasoning": "\nOkay, let's start by understanding what this code does. The code is a series of functions that process a list of records, folding records above a certain threshold into a running total. Each function seems to handle a different threshold and a different set of records.\n\nFirst, the functions are named process_records_0 to process_records_51. Each one has a similar structure: they take a list of records and a threshold, then process them. The main idea is to fold records above a threshold into a running total, which means adding their values to a running total instead of keeping them as separate elements.\n\nLooking at the parameters, each function has a 'threshold' parameter. For example, process_records_0 has threshold=3 and records as specified. The function starts by initializing a total and a set called seen. The loop goes through each record, checks if the key (id) is in seen. If not, it checks if the value is above the threshold. If so, it adds the value multiplied by 7 to the total and adds the key to the set. This continues until all records are processed.\n\nSimilarly, process_records_1 and others follow a similar pattern. Each function has a similar structure: a total, a set of seen keys",
+   "usage": {
+    "prompt_tokens": 7729,
+    "completion_tokens": 256,
+    "total_tokens": 7985,
+    "prompt_tokens_details": {
+     "cached_tokens": 3
+    }
+   },
+   "finish": "length",
+   "timings": null,
+   "tool_calls": {},
+   "error": null,
+   "first_reasoning_s": 0.611,
+   "total_s": 1.806,
+   "ttft_s": 0.611,
+   "content_len_chars": 0,
+   "content_sha256_16": "e3b0c44298fc1c14",
+   "content_head": "",
+   "reasoning_len_chars": 1212
+  },
+  "short": {
+   "chunks": 257,
+   "reasoning": "\nOkay, so I need to explain how a hash map resolves collisions, covering chaining and open addressing. Let me start by recalling what a hash map is. It's a data structure that stores key-value pairs, where each key is mapped to a value. The main issue with hash maps is that there are no guarantees about how the keys are distributed in the hash table. So, if the hash table is full, and you try to add a new key, it can't be placed in the same spot, leading to a collision.\n\nNow, collisions happen when two different keys map to the same hash value. So, the problem is that there's no way to know which key is the correct one. But how do we resolve this? The answer is in the different collision resolution strategies: chaining and open addressing.\n\nChaining is a method where each element in the hash map is linked in a chain. For example, if the hash table has a key 'a' and another key 'b', and both are in the same hash table, then when you add a new key, say 'c', it's placed in the chain. So, the chain continues until it reaches the end of the chain. This way, each element in the chain is linked to the",
+   "usage": {
+    "prompt_tokens": 32,
+    "completion_tokens": 256,
+    "total_tokens": 288,
+    "prompt_tokens_details": {
+     "cached_tokens": 3
+    }
+   },
+   "finish": "length",
+   "timings": null,
+   "tool_calls": {},
+   "error": null,
+   "first_reasoning_s": 0.089,
+   "total_s": 0.718,
+   "ttft_s": 0.089,
+   "content_len_chars": 0,
+   "content_sha256_16": "e3b0c44298fc1c14",
+   "content_head": "",
+   "reasoning_len_chars": 1111
+  }
+ },
+ "skipped": null,
+ "failed": null,
+ "aborted": null,
+ "contention": {
+  "app_snapshot": {
+   "model": "no model loaded",
+   "small_model": null,
+   "backend": "llama",
+   "uptime_seconds": 0,
+   "launch_error": {
+    "model": "kitaniai/Qwen4-35B-A3B-Uncensored-GGUF",
+    "status": 0,
+    "reason": "the model process ended without reporting"
+   },
+   "ports": {
+    "main": {
+     "label": "llama",
+     "port": 19797,
+     "up": false
+    },
+    "small": {
+     "label": "small",
+     "port": 8081,
+     "up": false
+    },
+    "proxy": {
+     "label": "proxy",
+     "port": 4000,
+     "up": true
+    }
+   }
+  },
+  "owner_generating": false,
+  "owner_state_detail": "main port down",
+  "vm_stat_gib": {
+   "free": 15.33,
+   "active": 49.42,
+   "inactive": 53.95,
+   "speculative": 0.78,
+   "throttled": 0.0,
+   "wired down": 5.78,
+   "purgeable": 2.54,
+   "copy-on-write": 7988.86,
+   "zero filled": 137104.73,
+   "reactivated": 584.53,
+   "purged": 533.97,
+   "stored in compressor": 3.01,
+   "occupied by compressor": 1.84,
+   "tagged": 6.0,
+   "tagged resident": 5.73,
+   "tagged compressed": 0.27,
+   "tag-storage": 4.0,
+   "tag-storage holding tags": 0.27,
+   "tag-storage free": 0.13,
+   "tag-storage non-tag pageable": 3.6,
+   "tag-storage non-tag wired": 0.0
+  },
+  "swap_used_gib": 1.72,
+  "free_plus_inactive_gib": 69.28,
+  "sampled_at": "2026-12-08T12:49:18",
+  "waited_s": 0
+ },
+ "memory_gate": {
+  "ok": true,
+  "free_plus_inactive_gib": 69.28,
+  "needed_gib": 21.21,
+  "weights_gib": 0.33,
+  "kv_estimate_gib": 0.88,
+  "kv_estimate_method": "config: 114688 B/token (full-attn layers only)",
+  "waited_s": 0
+ },
+ "model_load_s": 2.1,
+ "workload": {
+  "long_prompt_target_tokens": 7680,
+  "long_prompt_chars": 25383,
+  "filler": "deterministic repeated Python record-processing blocks (filler_text in bench.py), seed-free; + fixed tail question",
+  "short_prompt": "Explain how a hash map resolves collisions. Cover chaining and open addressing. Write at least 200 words.",
+  "max_tokens": 256,
+  "prompt_note": "prompt sized to ctx-512 tokens, exact count via backend tokenizer (mlx_lm in-process / llama /tokenize)"
+ },
+ "measurements": {
+  "ttft_short_s": 0.089,
+  "ttft_long_s": 0.611,
+  "prompt_tokens": 7729,
+  "completion_tokens_long": 256,
+  "completion_tokens_short": 256,
+  "prefill_tok_s": 12649.8,
+  "prefill_method": "prompt_tokens / client TTFT (includes HTTP overhead)",
+  "decode_tok_s": 213.4,
+  "decode_method": "(completion_tokens-1)/(total_s - ttft_s), client stream"
+ },
+ "peak_rss_gib": 0.62,
+ "rss_after_load_gib": 0.61,
+ "swap": {
+  "before_gib": 1.72,
+  "after_gib": 1.72,
+  "delta_gib": 0.0
+ }
+}

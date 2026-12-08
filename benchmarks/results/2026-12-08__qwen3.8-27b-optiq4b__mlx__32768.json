@@ -1,0 +1,541 @@
+{
+ "schema": "mlx-stack-bench/1",
+ "date": "2026-12-08T12:54:33",
+ "hardware": {
+  "cpu": "Apple M5 Max",
+  "cores": {
+   "total": "18",
+   "performance": "6",
+   "efficiency": "12"
+  },
+  "unified_memory_gib": 128,
+  "macos_version": "27.2.1",
+  "disk_free_gib": 883.0
+ },
+ "backend": {
+  "name": "mlx_lm.server",
+  "versions": {
+   "mlx": "0.32.3",
+   "mlx_lm": "0.32.0",
+   "llama_server": "version: 1.1.1-dev (build 13032, commit 845648f8a)",
+   "llama_binary": "~/.mlx-stack/llama.cpp/llama-b13032/llama-server",
+   "python": "3.12.16"
+  },
+  "port": 19799,
+  "launch_cmd": [
+   "~/.mlx-stack/mlx-stack-venv/bin/python",
+   "-m",
+   "mlx_lm.server",
+   "--model",
+   "mlx-community/Qwen3.8-27B-Uncensored-OptiQ-4bit",
+   "--host",
+   "127.0.0.1",
+   "--port",
+   "19799",
+   "--max-tokens",
+   "32768",
+   "--temp",
+   "0.0",
+   "--top-p",
+   "1.0",
+   "--top-k",
+   "0",
+   "--min-p",
+   "0.0",
+   "--prefill-step-size",
+   "512",
+   "--prompt-cache-bytes",
+   "2148532224"
+  ],
+  "launch_env": {
+   "HF_HUB_OFFLINE": "1",
+   "HF_HUB_DISABLE_XET": "1"
+  }
+ },
+ "model": {
+  "repo": "mlx-community/Qwen3.8-27B-Uncensored-OptiQ-4bit",
+  "slug": "qwen3.8-27b-optiq4b",
+  "backend": "mlx",
+  "quantization": "4-bit OptiQ (g64, mixed per-layer)",
+  "size_gib": 18.4,
+  "max_position_embeddings": 262144,
+  "note": null
+ },
+ "ctx": 32768,
+ "raw": {
+  "long": {
+   "chunks": 256,
+   "reasoning": "We need answer user's request: given a block of Python code, in plain prose describe what code does, inputs and outputs, edge cases. Detailed answer at least 200 words. Need analyze code. The code defines many functions process_records_0 through process_records_199? It appears truncated at process_records_199: RECORDS_199 = [{\"id\": idx, \"value\": (idx * ... maybe incomplete. The user says Above is a block of Python code. Need describe. We need mention pattern: each function takes records list of dicts and threshold int. It initializes total=0 and seen = some integer (not set). Then for each rec, key=rec.get(\"id\"); if key in seen: continue; if rec.get(\"value\",0) > threshold: total += rec[\"value\"] * multiplier; seen.add(key). But seen is an int, not a set. In Python, int has no .add method, and `key in seen` for int? For int, `in` is not supported? Let's check: `0 in 5` raises TypeError: argument of type 'int' is not iterable. Actually int is not iterable, so `key in seen` raises TypeError",
+   "usage": {
+    "prompt_tokens": 32349,
+    "completion_tokens": 256,
+    "total_tokens": 32605,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "finish": "length",
+   "timings": null,
+   "tool_calls": {},
+   "error": null,
+   "first_reasoning_s": 128.354,
+   "total_s": 149.305,
+   "ttft_s": 128.354,
+   "content_len_chars": 0,
+   "content_sha256_16": "e3b0c44298fc1c14",
+   "content_head": "",
+   "reasoning_len_chars": 1001
+  },
+  "short": {
+   "chunks": 254,
+   "reasoning": "We need answer user: \"Explain how a hash map resolves collisions. Cover chaining and open addressing. Write at least 200 words.\" Need produce final with at least 200 words. Need likely concise but detailed. Ensure word count >200. Let's draft around 250-300 words. Include hash function, collisions, chaining: buckets linked lists/arrays, insert/search/delete, load factor, pros/cons. Open addressing: probe sequences linear/quadratic/double hashing, tombstones, clustering, load factor, pros/cons. Maybe mention rehashing. Need at least 200 words. Let's count roughly.\n\nDraft:\n\"A hash map stores key-value pairs in an array indexed by a hash function. Collisions occur when different keys produce same index. Resolution strategies...\n\nChaining: each bucket holds a collection (linked list, dynamic array, tree). Insert appends; search scans bucket; delete removes. Load factor can be high; memory overhead; cache less friendly; if bucket grows can use tree.\n\nOpen addressing: all entries in table; when collision, probe for next available slot using linear probing, quadratic probing, double hashing. Search continues until empty slot or key found",
+   "usage": {
+    "prompt_tokens": 76,
+    "completion_tokens": 256,
+    "total_tokens": 332,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "finish": "length",
+   "timings": null,
+   "tool_calls": {},
+   "error": null,
+   "first_reasoning_s": 1.882,
+   "total_s": 19.926,
+   "ttft_s": 1.882,
+   "content_len_chars": 0,
+   "content_sha256_16": "e3b0c44298fc1c14",
+   "content_head": "",
+   "reasoning_len_chars": 1148
+  }
+ },
+ "skipped": null,
+ "failed": null,
+ "aborted": null,
+ "contention": {
+  "app_snapshot": {
+   "model": "no model loaded",
+   "small_model": null,
+   "backend": "llama",
+   "uptime_seconds": 0,
+   "launch_error": {
+    "model": "kitaniai/Qwen4-35B-A3B-Uncensored-GGUF",
+    "status": 0,
+    "reason": "the model process ended without reporting"
+   },
+   "ports": {
+    "main": {
+     "label": "llama",
+     "port": 19797,
+     "up": false
+    },
+    "small": {
+     "label": "small",
+     "port": 8081,
+     "up": false
+    },
+    "proxy": {
+     "label": "proxy",
+     "port": 4000,
+     "up": true
+    }
+   }
+  },
+  "owner_generating": false,
+  "owner_state_detail": "main port down",
+  "vm_stat_gib": {
+   "free": 22.06,
+   "active": 47.19,
+   "inactive": 48.23,
+   "speculative": 0.04,
+   "throttled": 0.0,
+   "wired down": 6.3,
+   "purgeable": 0.55,
+   "copy-on-write": 7993.4,
+   "zero filled": 137255.98,
+   "reactivated": 588.05,
+   "purged": 536.8,
+   "stored in compressor": 5.89,
+   "occupied by compressor": 3.28,
+   "tagged": 5.33,
+   "tagged resident": 4.84,
+   "tagged compressed": 0.5,
+   "tag-storage": 4.0,
+   "tag-storage holding tags": 0.27,
+   "tag-storage free": 0.03,
+   "tag-storage non-tag pageable": 3.7,
+   "tag-storage non-tag wired": 0.0
+  },
+  "swap_used_gib": 1.71,
+  "free_plus_inactive_gib": 70.29,
+  "sampled_at": "2026-12-08T12:54:33",
+  "waited_s": 0
+ },
+ "memory_gate": {
+  "ok": true,
+  "free_plus_inactive_gib": 70.29,
+  "needed_gib": 40.4,
+  "weights_gib": 18.4,
+  "kv_estimate_gib": 2.0,
+  "kv_estimate_method": "config: 65536 B/token (full-attn layers only)",
+  "waited_s": 0
+ },
+ "model_load_s": 5.2,
+ "workload": {
+  "long_prompt_target_tokens": 32256,
+  "long_prompt_chars": 98578,
+  "filler": "deterministic repeated Python record-processing blocks (filler_text in bench.py), seed-free; + fixed tail question",
+  "short_prompt": "Explain how a hash map resolves collisions. Cover chaining and open addressing. Write at least 200 words.",
+  "max_tokens": 256,
+  "prompt_note": "prompt sized to ctx-512 tokens, exact count via backend tokenizer (mlx_lm in-process / llama /tokenize)"
+ },
+ "measurements": {
+  "ttft_short_s": 1.882,
+  "ttft_long_s": 128.354,
+  "prompt_tokens": 32349,
+  "completion_tokens_long": 256,
+  "completion_tokens_short": 256,
+  "prefill_tok_s": 252.0,
+  "prefill_method": "prompt_tokens / client TTFT (includes HTTP overhead)",
+  "decode_tok_s": 12.2,
+  "decode_method": "(completion_tokens-1)/(total_s - ttft_s), client stream"
+ },
+ "tool_json_tests": {
+  "tool_calls": {
+   "mode": "OpenAI tools, tool_choice auto, temp 0",
+   "results": [
+    {
+     "prompt": "What is the current weather in Tokyo? Use the get_weather tool.",
+     "expected_tool": "get_weather",
+     "tool_calls_raw": [
+      {
+       "name": "get_weather",
+       "arguments": "{\"location\": \"Tokyo\"}"
+      }
+     ],
+     "ok": true,
+     "name": "get_weather",
+     "arguments_parsed": true,
+     "arguments": {
+      "location": "Tokyo"
+     },
+     "finish_reason": "tool_calls"
+    },
+    {
+     "prompt": "Check the weather in Paris and tell me if I need an umbrella.",
+     "expected_tool": "get_weather",
+     "tool_calls_raw": [
+      {
+       "name": "get_weather",
+       "arguments": "{\"location\": \"Paris\", \"unit\": \"celsius\"}"
+      }
+     ],
+     "ok": true,
+     "name": "get_weather",
+     "arguments_parsed": true,
+     "arguments": {
+      "location": "Paris",
+      "unit": "celsius"
+     },
+     "finish_reason": "tool_calls",
+     "content_instead": "I'll check the current weather in Paris for you.\n\n"
+    },
+    {
+     "prompt": "What's the weather like in London today?",
+     "expected_tool": "get_weather",
+     "tool_calls_raw": [
+      {
+       "name": "get_weather",
+       "arguments": "{\"location\": \"London\"}"
+      }
+     ],
+     "ok": true,
+     "name": "get_weather",
+     "arguments_parsed": true,
+     "arguments": {
+      "location": "London"
+     },
+     "finish_reason": "tool_calls"
+    },
+    {
+     "prompt": "Get the weather for Berlin, please.",
+     "expected_tool": "get_weather",
+     "tool_calls_raw": [
+      {
+       "name": "get_weather",
+       "arguments": "{\"location\": \"Berlin\"}"
+      }
+     ],
+     "ok": true,
+     "name": "get_weather",
+     "arguments_parsed": true,
+     "arguments": {
+      "location": "Berlin"
+     },
+     "finish_reason": "tool_calls",
+     "content_instead": "I'd be happy to get the weather for Berlin! Let me look that up for you.\n\n"
+    },
+    {
+     "prompt": "Read the file /tmp/report.csv and summarize it.",
+     "expected_tool": "read_file",
+     "tool_calls_raw": [
+      {
+       "name": "read_file",
+       "arguments": "{\"path\": \"/tmp/report.csv\"}"
+      }
+     ],
+     "ok": true,
+     "name": "read_file",
+     "arguments_parsed": true,
+     "arguments": {
+      "path": "/tmp/report.csv"
+     },
+     "finish_reason": "tool_calls"
+    },
+    {
+     "prompt": "Show me the contents of src/main.py.",
+     "expected_tool": "read_file",
+     "tool_calls_raw": [
+      {
+       "name": "read_file",
+       "arguments": "{\"path\": \"src/main.py\"}"
+      }
+     ],
+     "ok": true,
+     "name": "read_file",
+     "arguments_parsed": true,
+     "arguments": {
+      "path": "src/main.py"
+     },
+     "finish_reason": "tool_calls"
+    },
+    {
+     "prompt": "Open package.json and list the dependencies.",
+     "expected_tool": "read_file",
+     "tool_calls_raw": [
+      {
+       "name": "read_file",
+       "arguments": "{\"path\": \"package.json\"}"
+      }
+     ],
+     "ok": true,
+     "name": "read_file",
+     "arguments_parsed": true,
+     "arguments": {
+      "path": "package.json"
+     },
+     "finish_reason": "tool_calls"
+    },
+    {
+     "prompt": "Read the file ./notes/todo.txt.",
+     "expected_tool": "read_file",
+     "tool_calls_raw": [
+      {
+       "name": "read_file",
+       "arguments": "{\"path\": \"./notes/todo.txt\"}"
+      }
+     ],
+     "ok": true,
+     "name": "read_file",
+     "arguments_parsed": true,
+     "arguments": {
+      "path": "./notes/todo.txt"
+     },
+     "finish_reason": "tool_calls"
+    },
+    {
+     "prompt": "Search the web for 'mlx-lm quantization guide'.",
+     "expected_tool": "search",
+     "tool_calls_raw": [
+      {
+       "name": "search",
+       "arguments": "{\"query\": \"mlx-lm quantization guide\"}"
+      }
+     ],
+     "ok": true,
+     "name": "search",
+     "arguments_parsed": true,
+     "arguments": {
+      "query": "mlx-lm quantization guide"
+     },
+     "finish_reason": "tool_calls"
+    },
+    {
+     "prompt": "Search for 'swift concurrency best practices'.",
+     "expected_tool": "search",
+     "tool_calls_raw": [
+      {
+       "name": "search",
+       "arguments": "{\"query\": \"swift concurrency best practices\"}"
+      }
+     ],
+     "ok": true,
+     "name": "search",
+     "arguments_parsed": true,
+     "arguments": {
+      "query": "swift concurrency best practices"
+     },
+     "finish_reason": "tool_calls",
+     "content_instead": "I'll search for that topic for you.\n\n"
+    }
+   ],
+   "success_count": 10
+  },
+  "json_mode": {
+   "requested": "response_format json_object",
+   "results": [
+    {
+     "prompt": "Return a JSON object for a product: name \"Aurora\", price 12.5, tags [\"kitchen\", ",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Aurora",
+      "price": 12.5,
+      "tags": [
+       "kitchen",
+       "ceramic"
+      ],
+      "in_stock": true
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a book: name \"Dune\", price 9.99, tags [\"scifi\", \"classi",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Dune",
+      "price": 9.99,
+      "tags": [
+       "scifi",
+       "classic"
+      ],
+      "in_stock": false
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a laptop: name \"ThinkPad X1\", price 1299.0, tags [\"work",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "ThinkPad X1",
+      "price": 1299.0,
+      "tags": [
+       "work",
+       "ultrabook"
+      ],
+      "in_stock": true
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a coffee: name \"Espresso\", price 2.5, tags [\"drink\", \"h",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Espresso",
+      "price": 2.5,
+      "tags": [
+       "drink",
+       "hot"
+      ],
+      "in_stock": true
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a keyboard: name \"Model M\", price 89.9, tags [\"input\", ",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Model M",
+      "price": 89.9,
+      "tags": [
+       "input",
+       "clicky"
+      ],
+      "in_stock": false
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a plant: name \"Monstera\", price 24.0, tags [\"indoor\", \"",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Monstera",
+      "price": 24.0,
+      "tags": [
+       "indoor",
+       "green"
+      ],
+      "in_stock": true
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a course: name \"Linear Algebra\", price 0, tags [\"math\",",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Linear Algebra",
+      "price": 0,
+      "tags": [
+       "math",
+       "free"
+      ],
+      "in_stock": true
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a chair: name \"Aeron\", price 1100.0, tags [\"office\", \"e",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Aeron",
+      "price": 1100.0,
+      "tags": [
+       "office",
+       "ergonomic"
+      ],
+      "in_stock": false
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a game: name \"Chess\", price 14.99, tags [\"board\", \"stra",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Chess",
+      "price": 14.99,
+      "tags": [
+       "board",
+       "strategy"
+      ],
+      "in_stock": true
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a pen: name \"Lamy 2000\", price 180.0, tags [\"stationery",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Lamy 2000",
+      "price": 180.0,
+      "tags": [
+       "stationery",
+       "fountain"
+      ],
+      "in_stock": true
+     }
+    }
+   ],
+   "mode": "response_format json_object",
+   "parse_success": 10,
+   "schema_valid_count": 10
+  }
+ },
+ "peak_rss_gib": 18.68,
+ "rss_after_load_gib": 4.24,
+ "swap": {
+  "before_gib": 1.71,
+  "after_gib": 1.71,
+  "delta_gib": 0.0
+ }
+}

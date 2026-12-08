@@ -1,0 +1,33 @@
+---
+title: Claude Code with a local model on your Mac
+description: Run Claude Code against a local model via MLX Stack's Anthropic-compatible endpoint: generated settings file, launch command, streaming and tool use.
+nav: Claude Code
+order: 60
+---
+<h1>Claude Code with a local model</h1>
+<p class="lede">Claude Code speaks the Anthropic API. MLX Stack's client proxy translates <code>POST /v1/messages</code> to chat completions — streaming and tool use included — so Claude Code runs against a local model.</p>
+
+<h2>Start it</h2>
+<pre><code>claude --settings ~/.mlx-stack/configs/claude.json</code></pre>
+<p>Loading a model writes this file and points it at the client proxy on <code>127.0.0.1:4000</code>. Claude Code uses a generated file in the stack's canonical config directory (<code>~/.mlx-stack/configs</code>); it is not a symlink into your dotfiles.</p>
+
+<h2>What works</h2>
+<ul>
+  <li>Anthropic <code>/v1/messages</code> translated to chat completions, streaming included.</li>
+  <li>Tool use is translated too — but actual tool-use support depends on the loaded model and the harness.</li>
+  <li>Model names: <code>local</code> is an alias for the loaded main model and <code>small</code> for the helper; the full repository names are also accepted. Any other name is refused with <code>404</code>, because the model server would otherwise load whatever repository a request names.</li>
+  <li>The key from the harness config is sent as <code>Authorization: Bearer …</code> or <code>x-api-key</code>.</li>
+  <li>Image tools through the stdio MCP server:
+    <pre><code>claude mcp add mlx-stack-images -- ~/.mlx-stack/mlx-stack-venv/bin/python -m local_llm.mcp</code></pre></li>
+</ul>
+
+<h2 id="config-writes-and-backups">Config writes and backups</h2>
+<p>Before every model load, the app lists every configuration path that may change and requires explicit approval. Each write is transactional: MLX Stack creates a timestamped backup under <code>~/.mlx-stack/config-backups</code>, applies changes atomically, and restores the backup automatically if any write fails. Use <strong>Tools → Restore latest backup</strong> to undo the most recent configuration write.</p>
+
+<h2>Limitations</h2>
+<ul>
+  <li>Only the chat/model and image API operations in the README are implemented — this is not a complete Anthropic API endpoint set.</li>
+  <li>The proxy is loopback-only; it is not a way to expose a model to other machines.</li>
+</ul>
+
+<p>Also available: <a href="/opencode.html">OpenCode</a>, <a href="/pi.html">pi</a>, <a href="/omp.html">omp</a>, <a href="/dsh.html">dsh</a>.</p>

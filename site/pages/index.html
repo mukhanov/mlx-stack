@@ -1,0 +1,68 @@
+---
+title: MLX Stack: local AI server for Mac coding agents
+description: Run language and image models on your Mac with MLX or llama.cpp and serve them to Claude Code, opencode, pi, omp and dsh on localhost.
+nav: Home
+order: 10
+---
+<h1>MLX Stack — local models and coding agents on your Mac</h1>
+<p class="lede">Turn an Apple Silicon Mac into a local AI server for text and images. A native macOS menu-bar app that runs language models through MLX or llama.cpp, image models through MFLUX, and connects them to coding agents over localhost.</p>
+
+<p>The Python backend and <code>uv</code> ship inside the app — no separate Python installation is needed. Models and coding-agent CLIs are not bundled. Everything binds to <span class="chip">127.0.0.1</span> and MLX Stack sends <strong>no telemetry</strong>.</p>
+
+<div class="grid">
+  <div class="card">
+    <h3>RAM-budgeted launches</h3>
+    <p>Per-model launches sized against your free RAM, with a live memory forecast shared by text and image models: weights, KV cache, prompt cache.</p>
+  </div>
+  <div class="card">
+    <h3>Two API shapes, one proxy</h3>
+    <p>OpenAI endpoints (<code>/v1/chat/completions</code>, <code>/v1/models</code>, <code>/v1/images</code>) and Anthropic <code>/v1/messages</code> through one client proxy, with <code>local</code>/<code>small</code> model aliases.</p>
+  </div>
+  <div class="card">
+    <h3>Agent configs, written for you</h3>
+    <p>Generated configurations for pi, omp, opencode, Claude Code and dsh — transactional writes with timestamped backups, never a hand-edit.</p>
+  </div>
+  <div class="card">
+    <h3>An instrument panel, not a black box</h3>
+    <p>Decode tok/s, context, time to first token, CPU/RAM/swap in a live Monitor; loading progress from real memory, never a timer.</p>
+  </div>
+</div>
+
+<figure>
+  <img src="/img/monitor.png" width="1440" alt="MLX Stack Monitor: decode rate over four minutes with an activity band, context against its cap, time to first token, and CPU, RAM and swap">
+  <figcaption>Monitor — decode rate with activity band, context, TTFT and system load</figcaption>
+</figure>
+
+<h2>Install</h2>
+<pre><code>brew tap mukhanov/mlx-stack
+brew trust mukhanov/mlx-stack
+brew install --cask mlx-stack
+open -a "MLX Stack"</code></pre>
+<p>Or grab a release zip and its SHA-256 manifest — see <a href="/install.html">Install</a> for the Gatekeeper steps the ad-hoc signature requires.</p>
+
+<h2>Then what</h2>
+<ul>
+  <li>Pick a model that fits your Mac in <a href="/models.html">Models</a> and load it.</li>
+  <li>Start an agent, for example <code>omp --model ollmlx/local</code> — see the guides for <a href="/claude-code.html">Claude Code</a>, <a href="/opencode.html">OpenCode</a>, <a href="/pi.html">pi</a>, <a href="/omp.html">omp</a> and <a href="/dsh.html">dsh</a>.</li>
+  <li>Check <a href="/memory.html">memory requirements</a> before choosing a context length, or <a href="/troubleshooting.html">troubleshooting</a> when something refuses to load.</li>
+</ul>
+<p><a href="/docs.html">Documentation →</a></p>
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "MLX Stack",
+  "url": "https://mukhanov.github.io/mlx-stack/",
+  "description": "Native macOS menu-bar app that runs MLX, GGUF and MFLUX models and serves them to coding agents over localhost OpenAI- and Anthropic-compatible APIs.",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "macOS 14+ (Apple Silicon)",
+  "softwareVersion": "{{VERSION}}",
+  "author": {"@type": "Person", "name": "Nikolay Mukhanov", "url": "https://github.com/mukhanov"},
+  "license": "https://spdx.org/licenses/MIT.html",
+  "downloadUrl": "https://github.com/mukhanov/mlx-stack/releases/latest",
+  "featureList": "MLX and GGUF language model serving, MFLUX image generation, OpenAI- and Anthropic-compatible localhost APIs, RAM-budgeted launches, generated coding-agent configurations, live monitor, no telemetry",
+  "isAccessibleForFree": true,
+  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}
+}
+</script>

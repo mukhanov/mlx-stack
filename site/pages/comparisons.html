@@ -1,0 +1,35 @@
+---
+title: MLX Stack vs Ollama, LM Studio and llama.cpp
+description: What changes when your local models run through MLX Stack instead of Ollama, LM Studio or llama.cpp: memory budgets, APIs, agent configs and telemetry.
+nav: Comparisons
+order: 140
+---
+<h1>MLX Stack compared with Ollama, LM Studio and llama.cpp</h1>
+<p class="lede">Four ways to run local models on a Mac. All four are legitimate choices; the differences are about what sits around the model server.</p>
+
+<table>
+  <tr><th></th><th>MLX Stack</th><th><a href="https://lmstudio.ai">LM Studio</a></th><th><a href="https://github.com/ollama/ollama">Ollama</a></th><th><a href="https://github.com/ml-explore/mlx-lm">mlx_lm.server</a></th></tr>
+  <tr><th>Shape</th><td>Native macOS menu-bar app</td><td>Desktop GUI app (macOS, Windows, Linux)</td><td>CLI daemon + client</td><td>Minimal HTTP server</td></tr>
+  <tr><th>Engines</th><td>MLX, llama.cpp (GGUF), MFLUX</td><td>llama.cpp; MLX on Apple Silicon</td><td>llama.cpp-based</td><td>MLX</td></tr>
+  <tr><th>APIs</th><td>OpenAI + Anthropic + Images on one proxy</td><td>OpenAI-compatible local server</td><td>OpenAI-compatible API</td><td>OpenAI-compatible endpoints</td></tr>
+  <tr><th>Scope</th><td>macOS 14+ Apple Silicon, MIT</td><td>Cross-platform, proprietary</td><td>Cross-platform, MIT</td><td>Apple Silicon, MIT</td></tr>
+</table>
+
+<h2>Choose MLX Stack if…</h2>
+<ul>
+  <li>your work is coding agents (Claude Code, omp, opencode, pi, dsh) and you want their configs generated, backed up and pointed at one localhost proxy that speaks both API shapes;</li>
+  <li>you want launches sized against free RAM with a live memory forecast before anything loads;</li>
+  <li>you want a live monitor (decode tok/s, context, TTFT, CPU/RAM/swap) and image generation in the same native app;</li>
+  <li>you want a menu-bar instrument with no telemetry, and macOS is the only platform you serve.</li>
+</ul>
+
+<h2>Choose LM Studio if…</h2>
+<p>You want a polished cross-platform desktop app for chatting with local models first — a large model catalog UI, multi-platform support, and a GUI as the primary interface. LM Studio is proprietary software; its local server exposes an OpenAI-compatible API. <a href="https://lmstudio.ai/docs">LM Studio docs</a>.</p>
+
+<h2>Choose Ollama if…</h2>
+<p>You want a cross-platform, CLI-first daemon with a broad ecosystem of wrappers, or need to serve machines that are not Macs. Ollama manages GGUF-class models through a single command and an OpenAI-compatible API. <a href="https://docs.ollama.com">Ollama docs</a>.</p>
+
+<h2>Choose plain mlx_lm.server or llama-server if…</h2>
+<p>You want the bare MLX reference server: one model, one port, no app around it, configured entirely from the command line. MLX Stack uses this server for its MLX models and builds the proxy, config generation, monitor and memory budget around it. <a href="https://github.com/ml-explore/mlx-lm">mlx-lm on GitHub</a>.</p>
+
+<p>Notes on this table: capabilities listed are the widely documented ones from each project's own materials; "OpenAI-compatible" means the chat-completions-style endpoints each project documents. Only MLX Stack claims here are verified against this repository; nothing here measures speed or quality — see the <a href="https://github.com/mukhanov/mlx-stack/blob/main/README.md#privacy-and-limits">limits section</a> of the README.</p>

@@ -1,0 +1,559 @@
+{
+ "schema": "mlx-stack-bench/1",
+ "date": "2026-12-08T12:50:37",
+ "hardware": {
+  "cpu": "Apple M5 Max",
+  "cores": {
+   "total": "18",
+   "performance": "6",
+   "efficiency": "12"
+  },
+  "unified_memory_gib": 128,
+  "macos_version": "27.2.1",
+  "disk_free_gib": 883.0
+ },
+ "backend": {
+  "name": "llama-server",
+  "versions": {
+   "mlx": "0.32.3",
+   "mlx_lm": "0.32.0",
+   "llama_server": "version: 1.1.1-dev (build 13032, commit 845648f8a)",
+   "llama_binary": "~/.mlx-stack/llama.cpp/llama-b13032/llama-server",
+   "python": "3.12.16"
+  },
+  "port": 19800,
+  "launch_cmd": [
+   "~/.mlx-stack/llama.cpp/llama-b13032/llama-server",
+   "-m",
+   "~/.cache/huggingface/hub/models--kitaniai--Qwen4-35B-A3B-Uncensored-GGUF/snapshots/4701ec8c1c1ed131546f1d7614e46fdf4d8f3a76/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf",
+   "--host",
+   "127.0.0.1",
+   "--port",
+   "19800",
+   "-c",
+   "32768",
+   "-ngl",
+   "999",
+   "-a",
+   "kitaniai/Qwen4-35B-A3B-Uncensored-GGUF",
+   "--temp",
+   "0.0",
+   "--top-p",
+   "1.0",
+   "--top-k",
+   "0",
+   "--min-p",
+   "0.0",
+   "--n-predict",
+   "32768",
+   "--jinja"
+  ],
+  "launch_env": {}
+ },
+ "model": {
+  "repo": "kitaniai/Qwen4-35B-A3B-Uncensored-GGUF",
+  "slug": "qwen4-35b-a3b-q4km",
+  "backend": "gguf",
+  "quantization": "Q4_K_M",
+  "size_gib": 33.6,
+  "max_position_embeddings": null,
+  "note": "only complete GGUF in the cache"
+ },
+ "ctx": 32768,
+ "raw": {
+  "long": {
+   "chunks": 259,
+   "reasoning": "The user wants a prose description of the code. Let me analyze.\n\nThe code defines many near-identical functions `process_records_N(records, threshold=...)` each with a hardcoded `seen = <int>` local variable, then builds `RECORDS_N` lists and calls the function to produce `TOTAL_N`.\n\nKey bug: `seen` is an int, not a set. `key in seen` — checking membership in an int raises TypeError: argument of type 'int' is not iterable. So every call raises TypeError. Actually wait — `if key in seen` where seen is an int → TypeError. So all TOTAL_N assignments would raise TypeError at import time. Unless... yes, TypeError. So the module fails to execute at the first TOTAL_0 line.\n\nAlso `seen.add(key)` would fail with AttributeError, but that's never reached.\n\nAlso the last function process_records_199 is truncated — the code ends mid-expression `RECORDS_199 = [{\"id\": idx, \"value\": (idx * ` — a syntax error. So the whole block wouldn't even parse.\n\nLet me describe the intended semantics: fold records whose value exceeds threshold, multiplying by a per-function constant, deduplic",
+   "usage": {
+    "completion_tokens": 256,
+    "prompt_tokens": 32319,
+    "total_tokens": 32575,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "finish": "length",
+   "timings": {
+    "cache_n": 0,
+    "prompt_n": 32319,
+    "prompt_ms": 24024.857,
+    "prompt_per_token_ms": 0.7433663479686872,
+    "prompt_per_second": 1345.2317322846084,
+    "predicted_n": 256,
+    "predicted_ms": 3005.661,
+    "predicted_per_token_ms": 11.786905882352942,
+    "predicted_per_second": 84.83990709531115
+   },
+   "tool_calls": {},
+   "error": null,
+   "first_reasoning_s": 24.033,
+   "total_s": 27.039,
+   "ttft_s": 24.033,
+   "content_len_chars": 0,
+   "content_sha256_16": "e3b0c44298fc1c14",
+   "content_head": "",
+   "reasoning_len_chars": 1080
+  },
+  "short": {
+   "chunks": 251,
+   "reasoning": "The user wants an explanation of hash map collision resolution, covering chaining and open addressing, at least 200 words. Let me write a thorough, well-organized explanation.\n\nI should cover:\n- What collisions are, why they happen (pigeonhole principle, load factor)\n- Chaining: separate chaining, buckets, linked lists / dynamic arrays, load factor, resize, memory overhead, cache locality, deletion\n- Open addressing: probe sequences, linear probing, quadratic probing, double hashing, tombstones, clustering, load factor limits, resize/rehash, Robin Hood hashing, Swiss tables\n- Comparison / tradeoffs\n- Maybe mention other techniques briefly: robin hood, cuckoo hashing, open addressing with backward shift\n\nLet me write ~500-700 words with headers. Format with markdown headers and some structure. Should be readable.\n\nLet me be accurate on details:\n- Load factor α = n/m (entries per slot for open addressing, entries per bucket for chaining)\n- Linear probing: h(k, i) = (h(k) + i) mod m — primary clustering\n- Quadratic probing: h(k) + c1*i + c2*i² — secondary clustering, avoids primary but",
+   "usage": {
+    "completion_tokens": 256,
+    "prompt_tokens": 46,
+    "total_tokens": 302,
+    "prompt_tokens_details": {
+     "cached_tokens": 13
+    }
+   },
+   "finish": "length",
+   "timings": {
+    "cache_n": 13,
+    "prompt_n": 33,
+    "prompt_ms": 117.855,
+    "prompt_per_token_ms": 3.5713636363636363,
+    "prompt_per_second": 280.0050910016546,
+    "predicted_n": 256,
+    "predicted_ms": 2819.233,
+    "predicted_per_token_ms": 11.05581568627451,
+    "predicted_per_second": 90.45013306810752
+   },
+   "tool_calls": {},
+   "error": null,
+   "first_reasoning_s": 0.186,
+   "total_s": 3.005,
+   "ttft_s": 0.186,
+   "content_len_chars": 0,
+   "content_sha256_16": "e3b0c44298fc1c14",
+   "content_head": "",
+   "reasoning_len_chars": 1099
+  }
+ },
+ "skipped": null,
+ "failed": null,
+ "aborted": null,
+ "contention": {
+  "app_snapshot": {
+   "model": "no model loaded",
+   "small_model": null,
+   "backend": "llama",
+   "uptime_seconds": 0,
+   "launch_error": {
+    "model": "kitaniai/Qwen4-35B-A3B-Uncensored-GGUF",
+    "status": 0,
+    "reason": "the model process ended without reporting"
+   },
+   "ports": {
+    "main": {
+     "label": "llama",
+     "port": 19797,
+     "up": false
+    },
+    "small": {
+     "label": "small",
+     "port": 8081,
+     "up": false
+    },
+    "proxy": {
+     "label": "proxy",
+     "port": 4000,
+     "up": true
+    }
+   }
+  },
+  "owner_generating": false,
+  "owner_state_detail": "main port down",
+  "vm_stat_gib": {
+   "free": 14.4,
+   "active": 47.63,
+   "inactive": 56.3,
+   "speculative": 0.79,
+   "throttled": 0.0,
+   "wired down": 6.14,
+   "purgeable": 2.46,
+   "copy-on-write": 7990.82,
+   "zero filled": 137168.31,
+   "reactivated": 584.53,
+   "purged": 534.0,
+   "stored in compressor": 3.01,
+   "occupied by compressor": 1.84,
+   "tagged": 6.0,
+   "tagged resident": 5.74,
+   "tagged compressed": 0.27,
+   "tag-storage": 4.0,
+   "tag-storage holding tags": 0.27,
+   "tag-storage free": 0.13,
+   "tag-storage non-tag pageable": 3.6,
+   "tag-storage non-tag wired": 0.0
+  },
+  "swap_used_gib": 1.72,
+  "free_plus_inactive_gib": 70.7,
+  "sampled_at": "2026-12-08T12:50:38",
+  "waited_s": 0
+ },
+ "memory_gate": {
+  "ok": true,
+  "free_plus_inactive_gib": 70.7,
+  "needed_gib": 59.6,
+  "weights_gib": 33.6,
+  "kv_estimate_gib": 6.0,
+  "kv_estimate_method": "conservative fallback: 192 KiB/token",
+  "waited_s": 0
+ },
+ "model_load_s": 2.1,
+ "workload": {
+  "long_prompt_target_tokens": 32256,
+  "long_prompt_chars": 98578,
+  "filler": "deterministic repeated Python record-processing blocks (filler_text in bench.py), seed-free; + fixed tail question",
+  "short_prompt": "Explain how a hash map resolves collisions. Cover chaining and open addressing. Write at least 200 words.",
+  "max_tokens": 256,
+  "prompt_note": "prompt sized to ctx-512 tokens, exact count via backend tokenizer (mlx_lm in-process / llama /tokenize)"
+ },
+ "measurements": {
+  "ttft_short_s": 0.186,
+  "ttft_long_s": 24.033,
+  "prompt_tokens": 32319,
+  "completion_tokens_long": 256,
+  "completion_tokens_short": 256,
+  "prefill_tok_s": 1345.2,
+  "prefill_method": "server timings (llama-server prompt_n/prompt_ms)",
+  "decode_tok_s": 85.2,
+  "decode_method": "server timings (predicted_n/predicted_ms)"
+ },
+ "tool_json_tests": {
+  "tool_calls": {
+   "mode": "OpenAI tools, tool_choice auto, temp 0",
+   "results": [
+    {
+     "prompt": "What is the current weather in Tokyo? Use the get_weather tool.",
+     "expected_tool": "get_weather",
+     "tool_calls_raw": [
+      {
+       "name": "get_weather",
+       "arguments": "{\"location\":\"Tokyo\",\"unit\":\"celsius\"}"
+      }
+     ],
+     "ok": true,
+     "name": "get_weather",
+     "arguments_parsed": true,
+     "arguments": {
+      "location": "Tokyo",
+      "unit": "celsius"
+     },
+     "finish_reason": "tool_calls"
+    },
+    {
+     "prompt": "Check the weather in Paris and tell me if I need an umbrella.",
+     "expected_tool": "get_weather",
+     "tool_calls_raw": [
+      {
+       "name": "get_weather",
+       "arguments": "{\"location\":\"Paris\",\"unit\":\"celsius\"}"
+      }
+     ],
+     "ok": true,
+     "name": "get_weather",
+     "arguments_parsed": true,
+     "arguments": {
+      "location": "Paris",
+      "unit": "celsius"
+     },
+     "finish_reason": "tool_calls"
+    },
+    {
+     "prompt": "What's the weather like in London today?",
+     "expected_tool": "get_weather",
+     "tool_calls_raw": [
+      {
+       "name": "get_weather",
+       "arguments": "{\"location\":\"London\",\"unit\":\"celsius\"}"
+      }
+     ],
+     "ok": true,
+     "name": "get_weather",
+     "arguments_parsed": true,
+     "arguments": {
+      "location": "London",
+      "unit": "celsius"
+     },
+     "finish_reason": "tool_calls"
+    },
+    {
+     "prompt": "Get the weather for Berlin, please.",
+     "expected_tool": "get_weather",
+     "tool_calls_raw": [
+      {
+       "name": "get_weather",
+       "arguments": "{\"location\":\"Berlin\"}"
+      }
+     ],
+     "ok": true,
+     "name": "get_weather",
+     "arguments_parsed": true,
+     "arguments": {
+      "location": "Berlin"
+     },
+     "finish_reason": "tool_calls"
+    },
+    {
+     "prompt": "Read the file /tmp/report.csv and summarize it.",
+     "expected_tool": "read_file",
+     "tool_calls_raw": [
+      {
+       "name": "read_file",
+       "arguments": "{\"path\":\"/tmp/report.csv\"}"
+      }
+     ],
+     "ok": true,
+     "name": "read_file",
+     "arguments_parsed": true,
+     "arguments": {
+      "path": "/tmp/report.csv"
+     },
+     "finish_reason": "tool_calls"
+    },
+    {
+     "prompt": "Show me the contents of src/main.py.",
+     "expected_tool": "read_file",
+     "tool_calls_raw": [
+      {
+       "name": "read_file",
+       "arguments": "{\"path\":\"src/main.py\"}"
+      }
+     ],
+     "ok": true,
+     "name": "read_file",
+     "arguments_parsed": true,
+     "arguments": {
+      "path": "src/main.py"
+     },
+     "finish_reason": "tool_calls",
+     "content_instead": "# src/main.py"
+    },
+    {
+     "prompt": "Open package.json and list the dependencies.",
+     "expected_tool": "read_file",
+     "tool_calls_raw": [
+      {
+       "name": "read_file",
+       "arguments": "{\"path\":\"package.json\"}"
+      }
+     ],
+     "ok": true,
+     "name": "read_file",
+     "arguments_parsed": true,
+     "arguments": {
+      "path": "package.json"
+     },
+     "finish_reason": "tool_calls"
+    },
+    {
+     "prompt": "Read the file ./notes/todo.txt.",
+     "expected_tool": "read_file",
+     "tool_calls_raw": [
+      {
+       "name": "read_file",
+       "arguments": "{\"path\":\"./notes/todo.txt\"}"
+      }
+     ],
+     "ok": true,
+     "name": "read_file",
+     "arguments_parsed": true,
+     "arguments": {
+      "path": "./notes/todo.txt"
+     },
+     "finish_reason": "tool_calls"
+    },
+    {
+     "prompt": "Search the web for 'mlx-lm quantization guide'.",
+     "expected_tool": "search",
+     "tool_calls_raw": [
+      {
+       "name": "search",
+       "arguments": "{\"query\":\"mlx-lm quantization guide\"}"
+      }
+     ],
+     "ok": true,
+     "name": "search",
+     "arguments_parsed": true,
+     "arguments": {
+      "query": "mlx-lm quantization guide"
+     },
+     "finish_reason": "tool_calls"
+    },
+    {
+     "prompt": "Search for 'swift concurrency best practices'.",
+     "expected_tool": "search",
+     "tool_calls_raw": [
+      {
+       "name": "search",
+       "arguments": "{\"query\":\"swift concurrency best practices\"}"
+      }
+     ],
+     "ok": true,
+     "name": "search",
+     "arguments_parsed": true,
+     "arguments": {
+      "query": "swift concurrency best practices"
+     },
+     "finish_reason": "tool_calls"
+    }
+   ],
+   "success_count": 10
+  },
+  "json_mode": {
+   "requested": "response_format json_object",
+   "results": [
+    {
+     "prompt": "Return a JSON object for a product: name \"Aurora\", price 12.5, tags [\"kitchen\", ",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Aurora",
+      "price": 12.5,
+      "tags": [
+       "kitchen",
+       "ceramic"
+      ],
+      "in_stock": true
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a book: name \"Dune\", price 9.99, tags [\"scifi\", \"classi",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Dune",
+      "price": 9.99,
+      "tags": [
+       "scifi",
+       "classic"
+      ],
+      "in_stock": false
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a laptop: name \"ThinkPad X1\", price 1299.0, tags [\"work",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "ThinkPad X1",
+      "price": 1299.0,
+      "tags": [
+       "work",
+       "ultrabook"
+      ],
+      "in_stock": true
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a coffee: name \"Espresso\", price 2.5, tags [\"drink\", \"h",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Espresso",
+      "price": 2.5,
+      "tags": [
+       "drink",
+       "hot"
+      ],
+      "in_stock": true
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a keyboard: name \"Model M\", price 89.9, tags [\"input\", ",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Model M",
+      "price": 89.9,
+      "tags": [
+       "input",
+       "clicky"
+      ],
+      "in_stock": false
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a plant: name \"Monstera\", price 24.0, tags [\"indoor\", \"",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Monstera",
+      "price": 24.0,
+      "tags": [
+       "indoor",
+       "green"
+      ],
+      "in_stock": true
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a course: name \"Linear Algebra\", price 0, tags [\"math\",",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Linear Algebra",
+      "price": 0,
+      "tags": [
+       "math",
+       "free"
+      ],
+      "in_stock": true
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a chair: name \"Aeron\", price 1100.0, tags [\"office\", \"e",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Aeron",
+      "price": 1100.0,
+      "tags": [
+       "office",
+       "ergonomic"
+      ],
+      "in_stock": false
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a game: name \"Chess\", price 14.99, tags [\"board\", \"stra",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Chess",
+      "price": 14.99,
+      "tags": [
+       "board",
+       "strategy"
+      ],
+      "in_stock": true
+     }
+    },
+    {
+     "prompt": "Return a JSON object for a pen: name \"Lamy 2000\", price 180.0, tags [\"stationery",
+     "parsed": true,
+     "schema_valid": true,
+     "object": {
+      "name": "Lamy 2000",
+      "price": 180.0,
+      "tags": [
+       "stationery",
+       "fountain"
+      ],
+      "in_stock": true
+     }
+    }
+   ],
+   "mode": "response_format json_object",
+   "parse_success": 10,
+   "schema_valid_count": 10
+  }
+ },
+ "peak_rss_gib": 24.98,
+ "rss_after_load_gib": 21.2,
+ "swap": {
+  "before_gib": 1.72,
+  "after_gib": 1.72,
+  "delta_gib": 0.0
+ }
+}

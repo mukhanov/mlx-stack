@@ -1,0 +1,39 @@
+---
+title: Install MLX Stack
+description: Requirements, the Homebrew cask, zip download with SHA-256 verification, and the Gatekeeper step for the ad-hoc signed app bundle.
+nav: Install
+order: 20
+---
+<h1>Install MLX Stack</h1>
+<p class="lede">Requirements: macOS 14 or later on Apple Silicon, and a Homebrew version with the <code>brew trust</code> command.</p>
+
+<h2>Homebrew</h2>
+<pre><code>brew tap mukhanov/mlx-stack
+brew trust mukhanov/mlx-stack
+brew install --cask mlx-stack
+open -a "MLX Stack"</code></pre>
+<p>The cask puts <code>MLX Stack.app</code> in <code>/Applications</code>. The backend and <code>uv</code> travel inside the bundle; no Python installation or terminal setup is needed.</p>
+
+<h2>Release zip</h2>
+<ol>
+  <li>Download <a href="https://github.com/mukhanov/mlx-stack/releases/latest">the latest release zip</a> and its <code>.sha256</code> manifest.</li>
+  <li>Verify: <code>shasum -a 256 -c MLXStack-v&lt;version&gt;.zip.sha256</code></li>
+  <li>Unzip into <code>/Applications</code>.</li>
+</ol>
+
+<h2 id="gatekeeper">Gatekeeper</h2>
+<pre><code>xattr -dr com.apple.quarantine "/Applications/MLX Stack.app"
+open -a "MLX Stack"</code></pre>
+<p>This removes quarantine from the entire app and is required for the bundled backend. Skip it only if you understand and accept that tradeoff. The Homebrew cask prints the same warning and performs this step after Homebrew verifies the archive SHA-256.</p>
+
+<h2>First launch</h2>
+<ul>
+  <li>The app creates <code>~/.mlx-stack/mlx-stack-venv</code>, obtains Python 3.12 if needed and installs the backend's dependencies. A fresh setup needs internet access; catalog refreshes, model downloads and managed backend downloads need it later too.</li>
+  <li>An existing <code>~/.ollmlx</code> is migrated to <code>~/.mlx-stack</code> and kept as a compatibility symlink.</li>
+  <li>The backend declares four direct Python dependencies: <code>mlx-lm</code>, <code>huggingface-hub</code>, <code>psutil</code> and <code>pillow</code>.</li>
+</ul>
+
+<h3>Image generation runtime</h3>
+<p>Image generation needs a second, separate environment with the MFLUX runtime. It is <strong>not</strong> part of the first launch: the app installs it with its bundled <code>uv</code> (about 210&nbsp;MB, <code>mflux==0.24.0</code> with every dependency pinned) the first time you download or select an image model, into <code>~/.mlx-stack/runtimes/mflux/venv</code>. Users who only serve language models never download it.</p>
+
+<p>Next: <a href="/models.html">pick a model</a>, or read about <a href="/memory.html">memory requirements</a>.</p>

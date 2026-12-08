@@ -1,0 +1,27 @@
+---
+title: Pi coding agent with a local model
+description: Connect the pi coding agent to a local MLX or GGUF model: MLX Stack writes ~/.pi/agent/models.json, backs it up, and gives you the launch command.
+nav: Pi
+order: 80
+---
+<h1>Pi with a local model</h1>
+<p class="lede">pi uses the OpenAI-compatible API. After a model is loaded, pi talks to the client proxy on <code>127.0.0.1:4000</code>.</p>
+
+<h2>Start it</h2>
+<pre><code>pi --model ollmlx/local</code></pre>
+
+<h2>Configuration</h2>
+<table>
+  <tr><th>Path</th><th>Role</th></tr>
+  <tr><td><code>~/.pi/agent/models.json</code></td><td>pi's models config; the harness path becomes a symlink to its canonical copy in <code>~/.mlx-stack/configs</code></td></tr>
+</table>
+<p>An existing regular file is copied to the canonical location on first setup. Other settings in plain JSON are preserved, while MLX Stack updates its own provider entries.</p>
+
+<h2>Notes</h2>
+<ul>
+  <li><code>ollmlx/local</code> is an alias for the loaded main model; <code>small</code> targets the helper model. Full repository names are also accepted; anything else is refused with <code>404</code>.</li>
+  <li>Endpoints used: <code>POST /v1/chat/completions</code> and <code>GET /v1/models</code>.</li>
+  <li>Every config write is approved first and backed up transactionally — see <a href="/claude-code.html#config-writes-and-backups">how config writes work</a>.</li>
+</ul>
+
+<p>Also available: <a href="/claude-code.html">Claude Code</a>, <a href="/opencode.html">OpenCode</a>, <a href="/omp.html">omp</a>, <a href="/dsh.html">dsh</a>.</p>
