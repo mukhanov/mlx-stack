@@ -344,9 +344,10 @@ Image generation runs in one supervised worker process per loaded image model: t
 
 ## Help
 
+- [Documentation site](https://mukhanov.github.io/mlx-stack/) — install, a guide per coding agent, the memory calculator and benchmarks
 - [Troubleshooting](docs/troubleshooting.md) — Gatekeeper and the bundled `uv`, first launch, downloads, memory, loading failures, agent connections, logs
 - [Compatibility](docs/compatibility.md) — systems, backends, harnesses, model formats and known limits
-- [Contributing](.github/CONTRIBUTING.md), the [security policy](.github/SECURITY.md) and the [changelog](CHANGELOG.md)
+- [Roadmap](ROADMAP.md), [contributing](.github/CONTRIBUTING.md), the [code of conduct](.github/CODE_OF_CONDUCT.md), the [security policy](.github/SECURITY.md) and the [changelog](CHANGELOG.md)
 
 ## License
 

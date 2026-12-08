@@ -100,3 +100,7 @@ the cask in the `mukhanov/mlx-stack` tap moves to the new version and archive ha
 
 Open an issue with the *question* label. For a security problem, do not open a public issue — see
 [SECURITY.md](SECURITY.md).
+
+## Code of conduct
+
+This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md), version 2.1.
