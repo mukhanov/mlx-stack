@@ -11,6 +11,15 @@
   is an orphan (its parent is gone), and the test suites no longer look at this
   machine's processes.
 
+- The Monitor of a GGUF stack showed the watchdog's probe instead of the request
+  in flight: while a long answer was being generated, the context read
+  "5 of 102.3K", the rate 0.0 tok/s and the band "waiting for client", because
+  only a finished request has a summary line and a probe finishes every 45
+  seconds. The context now follows the running request (its prompt plus the
+  tokens generated so far, from llama-server's `/slots`), prefill and decode
+  rates come from its progress lines, and the watchdog and warm-up probes are
+  no longer counted as requests on a GGUF stack.
+
 ## v0.2.1 — 2026-12-07
 
 ### Added
