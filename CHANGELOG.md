@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A second instance of the local API — another app instance, or the backend
+  test suite with its own `MLX_STACK_HOME` — could adopt the stack the app was
+  serving and stop it: any serve marked `--app-run`, and any serve named in a
+  shared `controller.json`, was taken over. A serve is now adopted only when it
+  is an orphan (its parent is gone), and the test suites no longer look at this
+  machine's processes.
+
 ## v0.2.1 — 2026-12-07
 
 ### Added

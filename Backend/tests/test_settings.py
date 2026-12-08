@@ -139,6 +139,7 @@ class StackAdoptionTests(unittest.TestCase):
 
     def _fake_process(self, cmdline, alive=True):
         return SimpleNamespace(cmdline=lambda: cmdline,
+                               ppid=lambda: 1,        # an orphan: launchd adopted it
                                is_running=lambda: alive,
                                status=lambda: "running",
                                terminate=lambda: None,
@@ -177,12 +178,25 @@ class StackAdoptionTests(unittest.TestCase):
         self.assertIsNone(controller.proc)
         self.assertIsNone(controller.current)
 
+    def test_a_recorded_serve_with_a_live_parent_is_never_adopted(self):
+        # a second API instance sharing this home must not take over the
+        # stack of the API instance that is still running it
+        (self.home / "controller.json").write_text('{"pid": 4242, "model": "org/a"}')
+        fake = self._fake_process(["python", "-m", "local_llm", "serve", "org/a"])
+        fake.ppid = lambda: 86202
+        with patch.object(widget.psutil, "Process", return_value=fake), \
+                patch.object(widget.psutil, "process_iter", return_value=[]):
+            controller = widget.StackController(self.cfg)
+        self.assertIsNone(controller.proc)
+        self.assertIsNone(controller.current)
+
     def _marked_process(self, pid=4343, model="org/a", marked=True):
         cmd = (["python", "-m", "local_llm", "serve", model]
                + (["--app-run", "abc"] if marked else []))
         return SimpleNamespace(pid=pid,
                                info={"pid": pid, "cmdline": cmd},
                                cmdline=lambda: cmd,
+                               ppid=lambda: 1,      # an orphan: launchd adopted it
                                is_running=lambda: True,
                                status=lambda: "running")
 
@@ -196,6 +210,17 @@ class StackAdoptionTests(unittest.TestCase):
             self.assertTrue(controller.can_switch)
         record = json.loads((self.home / "controller.json").read_text())
         self.assertEqual(record, {"pid": 4343, "model": "org/a"})
+
+    def test_a_marked_serve_with_a_live_parent_is_never_adopted(self):
+        # the stack of the running app, or of any other API instance, still
+        # has its parent: taking it over would let this instance stop it
+        fake = self._marked_process()
+        fake.ppid = lambda: 86202
+        with patch.object(widget.psutil, "process_iter", return_value=[fake]):
+            controller = widget.StackController(self.cfg)
+        self.assertIsNone(controller.proc)
+        self.assertIsNone(controller.current)
+        self.assertFalse((self.home / "controller.json").exists())
 
     def test_an_unmarked_serve_is_not_adopted_without_a_record(self):
         fake = self._marked_process(marked=False)

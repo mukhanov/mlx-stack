@@ -266,7 +266,8 @@ class StackController:
     def _adopt_marked(self):
         """A lost record must not strand a running stack: an app-spawned
         serve carries `--app-run <id>`, which no terminal invocation has.
-        Adopt when exactly one marked serve is alive, and re-pin the record."""
+        Adopt when exactly one marked serve is alive and orphaned, and
+        re-pin the record."""
         marked = []
         try:
             for proc in psutil.process_iter(("pid", "cmdline")):
@@ -282,6 +283,12 @@ class StackController:
             return
         proc, cmd = marked[0]
         try:
+            # Only an orphan is ours to take back. A marked serve whose parent
+            # is alive belongs to the API that started it — the running app,
+            # or another instance with its own MLX_STACK_HOME — and adopting
+            # it here would make it stoppable from here.
+            if proc.ppid() != 1:
+                return
             if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
                 return
             model = cmd[cmd.index("serve") + 1]
@@ -295,8 +302,9 @@ class StackController:
         """A model this app launched outlives an app relaunch as an orphan
         (PPID 1); without adoption the new API treats it as a foreign stack
         and Unload/Load stay disabled. Adopt only with our controller.json
-        AND a live `local_llm serve <model>` at exactly that pid — a stack
-        started from a terminal is still never taken over."""
+        AND a live, orphaned `local_llm serve <model>` at exactly that pid —
+        a stack started from a terminal, or one another API instance is still
+        running, is never taken over."""
         try:
             record = json.loads(self.state_path.read_text())
             pid, model = int(record["pid"]), str(record["model"])
@@ -312,6 +320,13 @@ class StackController:
             return
         if not alive or "local_llm" not in " ".join(cmdline) \
                 or "serve" not in cmdline or model not in cmdline:
+            return
+        # Only an orphan is ours to take back: a recorded serve whose parent is
+        # alive belongs to the API instance that started it.
+        try:
+            if proc.ppid() != 1:
+                return
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
             return
         self.proc = _AdoptedProcess(pid)
         self.current = model

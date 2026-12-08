@@ -138,7 +138,11 @@ class StackControllerTests(unittest.TestCase):
         cfg = SimpleNamespace(home=self.home, hf_hub=self.home / "hub",
                               small_model="org/small")
         self.path = self.home / "launch.json"
-        self.start_api = lambda: widget.StackController(cfg)
+        def start_api():
+            # no look at this machine's processes: a live app stack is never ours
+            with patch.object(widget.psutil, "process_iter", return_value=[]):
+                return widget.StackController(cfg)
+        self.start_api = start_api
 
     def test_a_new_app_session_does_not_resurface_an_old_failure(self):
         write_record(self.path, stage="failed")

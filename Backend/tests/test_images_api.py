@@ -66,7 +66,8 @@ class ApiCase(ServiceCase):
         self.cfg.widget_port = free_port()
         self.cfg.proxy_port = free_port()
         self.cfg.api_key = KEY
-        self.controller = widget.StackController(self.cfg)
+        with mock.patch.object(widget.psutil, "process_iter", return_value=[]):
+            self.controller = widget.StackController(self.cfg)
         self.downloads = widget.DownloadManager(self.cfg, self.controller.refresh_models)
         self.controller.downloads = self.downloads
         self.server = widget._make_server(self.cfg, self.controller, self.downloads,

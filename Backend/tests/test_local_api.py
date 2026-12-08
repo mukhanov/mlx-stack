@@ -39,7 +39,10 @@ class LocalAPITests(unittest.TestCase):
         # ports nothing of this machine's own stack listens on
         cls.cfg.mlx_port, cls.cfg.mlx_small_port = 29797, 28081
         cls.cfg.proxy_port = 24000
-        cls.controller = widget.StackController(cls.cfg)
+        # never look at this machine's processes: a stack the app is serving
+        # must not be adopted (and so become stoppable) by a test run
+        with patch.object(widget.psutil, "process_iter", return_value=[]):
+            cls.controller = widget.StackController(cls.cfg)
         downloads = widget.DownloadManager(cls.cfg, cls.controller.refresh_models)
         cls.controller.downloads = downloads
         cls.server = widget._make_server(cls.cfg, cls.controller, downloads)
