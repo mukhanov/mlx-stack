@@ -1,0 +1,74 @@
+name: Bug report
+description: Something in MLX Stack does not do what the README says.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Remove API keys and private paths from anything you paste.
+        The app's logs are under `~/.mlx-stack/logs/`.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Models, download …, choose Load…
+        2. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: MLX Stack version
+      description: MLX Stack → About MLX Stack in the menu bar, or `brew info --cask mlx-stack`.
+      placeholder: "0.2.1"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "15.1"
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Mac model and memory
+      placeholder: "MacBook Pro M4 Max, 48 GB"
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Backend
+      options:
+        - MLX (mlx-lm)
+        - llama.cpp (GGUF)
+        - MFLUX (image model)
+        - not sure
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: Repository id, for example `mlx-community/Qwen3-0.6B-4bit`, and the context size you chose.
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output
+      description: The lines around the failure from `~/.mlx-stack/logs/`, without keys or private paths.
+      render: shell
+    validations:
+      required: false

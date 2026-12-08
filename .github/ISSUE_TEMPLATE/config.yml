@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Installation or loading problem
+    url: https://github.com/mukhanov/mlx-stack/blob/main/docs/troubleshooting.md
+    about: Symptom-by-symptom fixes for Gatekeeper, first launch, downloads, memory and agent connections.
+  - name: Security issue
+    url: https://github.com/mukhanov/mlx-stack/blob/main/.github/SECURITY.md
+    about: Please do not report exploitable problems in a public issue.

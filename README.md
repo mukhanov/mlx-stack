@@ -1,6 +1,6 @@
 # MLX Stack
 
-[![Release](https://img.shields.io/github/v/release/mukhanov/mlx-stack)](https://github.com/mukhanov/mlx-stack/releases) [![Homebrew cask](https://img.shields.io/badge/homebrew-cask-blue)](https://github.com/mukhanov/homebrew-mlx-stack) [![Platform](https://img.shields.io/badge/macOS%2014%2B-Apple%20Silicon-blue)](#install) [![Tests](https://img.shields.io/badge/tests-213%20passing-brightgreen)](#tests) [![License](https://img.shields.io/badge/license-MIT-blue)](#license)
+[![Release](https://img.shields.io/github/v/release/mukhanov/mlx-stack)](https://github.com/mukhanov/mlx-stack/releases) [![Homebrew cask](https://img.shields.io/badge/homebrew-cask-blue)](https://github.com/mukhanov/homebrew-mlx-stack) [![Platform](https://img.shields.io/badge/macOS%2014%2B-Apple%20Silicon-blue)](#install) [![Tests](https://img.shields.io/badge/tests-263%20passing-brightgreen)](#tests) [![License](https://img.shields.io/badge/license-MIT-blue)](#license)
 
 Turn an Apple Silicon Mac into a local AI server for text and images. MLX Stack is a native macOS menu-bar app that runs language models through [MLX](https://github.com/ml-explore/mlx-lm) or [llama.cpp](https://github.com/ggml-org/llama.cpp) and image models through [MFLUX](https://github.com/mflux-community/mflux), connects them to coding agents over localhost and shows their speed, context and memory use. The Python backend and `uv` ship inside the app; separate Python and `uv` installations are not required. Models and coding-agent CLIs are not bundled.
 
@@ -55,7 +55,7 @@ open -a "MLX Stack"
 
 The cask puts `MLX Stack.app` in `/Applications`. The backend and `uv` travel inside the bundle; no Python installation or terminal setup is needed.
 
-Prefer a file? Download [`releases/MLXStack-v0.1.7.zip`](https://github.com/mukhanov/mlx-stack/releases/download/v0.1.7/MLXStack-v0.1.7.zip) and [its SHA-256 manifest](https://github.com/mukhanov/mlx-stack/releases/download/v0.1.7/MLXStack-v0.1.7.zip.sha256), verify the archive with `shasum -a 256 -c MLXStack-v0.1.7.zip.sha256`, and unzip it into `/Applications`.
+Prefer a file? Download [`releases/MLXStack-v0.2.1.zip`](https://github.com/mukhanov/mlx-stack/releases/download/v0.2.1/MLXStack-v0.2.1.zip) and [its SHA-256 manifest](https://github.com/mukhanov/mlx-stack/releases/download/v0.2.1/MLXStack-v0.2.1.zip.sha256), verify the archive with `shasum -a 256 -c MLXStack-v0.2.1.zip.sha256`, and unzip it into `/Applications`.
 
 Current releases are ad-hoc signed, not Developer ID signed or notarized, so macOS Gatekeeper can warn about or block the app and its bundled `uv`. After verifying the checksum, explicitly allow the verified bundle to run:
 
@@ -117,7 +117,7 @@ Models → **Image** lists the MFLUX checkpoints. Each row shows what the checkp
 | FLUX.1 Fill dev | inpainting and outpainting with a mask | 25 | FLUX.1-dev Non-Commercial | 48 GB |
 | SeedVR2 3B / 7B | upscaling 2×–4× | — | Apache-2.0 | 24 GB |
 
-Sizes and RAM figures are estimates; the row in the app has the exact download size. Each checkpoint carries an image-fit rating in the shape of the text models' llmfit rating (quality, speed, fit, use case). It is a heuristic from the checkpoint's own facts: quality from its parameters with a bonus for undistilled base checkpoints, speed from steps × parameters scaled by this chip's memory bandwidth (calibrated on an M5 Max: FLUX.2 klein 4B at 4-bit, 1.8 s per step), fit from the memory it needs against the Mac's RAM. After the first generation the measured seconds per step replace the estimate — the fastest calm run counts, a run on a busy machine is ignored. The RAM is what loading needs: MFLUX quantizes on first use while the unquantized component is still in memory, so a 16 GB Mac cannot load an official checkpoint on the fly — those machines import an already-quantized `mflux-save` checkpoint instead (**Studio → Advanced → Register a checkpoint**; Hugging Face repository or local folder, with its base model).
+Sizes and RAM figures are estimates; the row in the app has the exact download size. Each checkpoint carries an image-fit rating in the shape of the text models' llmfit rating (quality, speed, fit, use case). It is a heuristic from the checkpoint's own facts: quality from its parameters with a bonus for undistilled base checkpoints, speed from steps × parameters scaled by this chip's memory bandwidth (calibrated on an M5 Max: FLUX.2 klein 4B at 4-bit, 1.8 s per step), fit from the memory it needs against the Mac's RAM. After the first generation the measured seconds per step replace the estimate — the fastest calm run counts, a run on a busy machine is ignored. The RAM is what loading needs: MFLUX quantizes on first use while the unquantized component is still in memory, so a 16 GB Mac cannot load an official checkpoint on the fly — those machines import an already-quantized `mflux-save` checkpoint instead (**Models → Image → Import model…**; Hugging Face repository or local folder, with its base model).
 
 **Studio** has three panels: settings, canvas, and references with the queue and history.
 
@@ -308,7 +308,7 @@ Server and proxy logs keep the previous run as `.log.1`.
 Requirements: macOS 14+, Apple Silicon, Swift Command Line Tools and [uv](https://docs.astral.sh/uv/). The build bundles `uv` into the app.
 
 ```console
-./build.sh 0.1.7
+./build.sh 0.2.1
 open "build/MLX Stack.app"
 ```
 
@@ -319,6 +319,8 @@ The script compiles the Swift sources in `Sources/` with `MACOSX_DEPLOYMENT_TARG
 ```console
 swiftc Sources/MemoryBudget.swift Tests/MemoryBudgetTests.swift -o /tmp/mlx-memory-budget-tests
 /tmp/mlx-memory-budget-tests
+swiftc Sources/LoadActions.swift Tests/LoadActionsTests.swift -o /tmp/mlx-load-actions-tests
+/tmp/mlx-load-actions-tests
 PYTHONPATH=Backend ~/.mlx-stack/mlx-stack-venv/bin/python -m unittest discover -s Backend/tests -v
 ```
 
@@ -339,6 +341,12 @@ At launch the app uses its bundled `uv` to prepare `~/.mlx-stack/mlx-stack-venv`
 Loading a model starts `python -m local_llm serve <model> --approve-configs` after the app's preview and approval, runs the client proxy in its own thread and the model servers as foreground children. Quitting the app, or choosing **Exit** in the status-bar menu, stops them all.
 
 Image generation runs in one supervised worker process per loaded image model: the local API starts `~/.mlx-stack/runtimes/mflux/venv/bin/python mflux_worker.py`, talks to it over stdin/stdout, and the worker keeps the model loaded between jobs. A different checkpoint, quantization or adapter set restarts the worker, so the previous model's memory is released by the operating system. The worker never downloads anything: weights arrive through the app's own resumable downloader at the revision MFLUX pins, and the worker runs with `HF_HUB_OFFLINE=1`. The design is documented in [docs/design/mflux-integration.md](docs/design/mflux-integration.md).
+
+## Help
+
+- [Troubleshooting](docs/troubleshooting.md) — Gatekeeper and the bundled `uv`, first launch, downloads, memory, loading failures, agent connections, logs
+- [Compatibility](docs/compatibility.md) — systems, backends, harnesses, model formats and known limits
+- [Contributing](.github/CONTRIBUTING.md), the [security policy](.github/SECURITY.md) and the [changelog](CHANGELOG.md)
 
 ## License
 

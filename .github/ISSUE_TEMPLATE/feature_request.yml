@@ -1,0 +1,49 @@
+name: Feature request
+description: A change that would make a documented task easier or possible.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and where does MLX Stack get in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like to happen
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do today instead
+      description: A workaround, another tool, or nothing.
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Models and downloads
+        - Loading and memory forecast
+        - Monitor
+        - Studio (image generation)
+        - Tools and coding-agent configuration
+        - Client proxy (OpenAI / Anthropic API)
+        - Command-line backend
+        - Installation and Homebrew
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: harness
+    attributes:
+      label: Coding agent, if one is involved
+      placeholder: pi, omp, opencode, Claude Code, dsh, other
+    validations:
+      required: false

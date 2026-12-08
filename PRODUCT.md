@@ -54,7 +54,7 @@ management, and the user can tell from the menu bar what the Mac is doing.
 - Ports: main model `19797`, helper `8081`, client proxy `4000`, app API `19798`.
 - Files live under `~/.mlx-stack` (logs, configs, images, runtimes); llama.cpp under
   `~/.mlx-stack/llama.cpp`.
-- Distribution: Homebrew cask via `brew tap mukhanov/local-llm`, `brew trust`, plus a release
+- Distribution: Homebrew cask via `brew tap mukhanov/mlx-stack`, `brew trust`, plus a release
   zip. The app is ad-hoc signed; the README says what Gatekeeper does with that.
 - Package and launcher names `local_llm` / `local-llm` are load-bearing for spawning and
   install; prose names the backend as this repository's own code and keeps the tap as the
@@ -85,9 +85,10 @@ management, and the user can tell from the menu bar what the Mac is doing.
 
 ## Evidence on Hand
 
-- `docs/monitor.png`, `docs/models.png`, `docs/tools.png`, `docs/dsh-provider.png`: offscreen
-  renders of the app's real SwiftUI views; the dsh screenshot is from dsh's real model picker.
-- Release zips under `releases/`, a Homebrew cask, submissions to the awesome-mlx lists.
+- `docs/monitor.png`, `docs/models.png`, `docs/studio.png`, `docs/tools.png`,
+  `docs/dsh-provider.png`: offscreen renders of the app's real SwiftUI views; the dsh screenshot
+  is from dsh's real model picker.
+- Release zips under `releases/`, a Homebrew cask, an entry in antranapp/awesome-mlx.
 - No testimonials, customers, benchmarks or pricing exist; future work must not invent them.
   Speed figures in the UI are estimates until a measured generation replaces them.
 
