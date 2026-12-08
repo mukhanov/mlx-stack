@@ -4,6 +4,8 @@
 
 Turn an Apple Silicon Mac into a local AI server for text and images. MLX Stack is a native macOS menu-bar app that runs language models through [MLX](https://github.com/ml-explore/mlx-lm) or [llama.cpp](https://github.com/ggml-org/llama.cpp) and image models through [MFLUX](https://github.com/mflux-community/mflux), connects them to coding agents over localhost and shows their speed, context and memory use. The Python backend and `uv` ship inside the app; separate Python and `uv` installations are not required. Models and coding-agent CLIs are not bundled.
 
+*MLX Stack here is the native macOS app — not the unrelated `mlx-stack` package on PyPI.*
+
 Why this instead of a plain server: per-model launches sized against your free RAM with a live memory forecast shared by text and image models, OpenAI and Anthropic endpoints with model aliases, generated configs for the agents you actually use, a real loading progress bar, a native Studio for generating and editing images, and no telemetry from MLX Stack.
 
 ```mermaid
