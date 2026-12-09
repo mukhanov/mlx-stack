@@ -37,6 +37,10 @@ REPO_RAW = GITHUB_URL + "/blob/main"
 RELEASES_URL = GITHUB_URL + "/releases"
 OG_IMAGE = BASE_PATH + "static/og.png"  # 1200x630 social card shipped from site/static/
 
+# Google Search Console ownership of https://mukhanov.github.io/mlx-stack/ — keep it:
+# removing the tag can revoke the verification.
+GOOGLE_SITE_VERIFICATION = "MwGhJU3KNHudMzUnwM7XBNlnGJ0PKLBmh3VaFXjWwGM"
+
 ROOT = Path(__file__).resolve().parent
 PAGES_DIR = ROOT / "pages"
 STATIC_DIR = ROOT / "static"
@@ -159,6 +163,7 @@ def layout(page: dict, nav: list[dict], prev: dict | None, nxt: dict | None) -> 
 <meta name="twitter:description" content="{esc(page['description'])}">
 <meta name="twitter:image" content="{og_image_abs}">
 <link rel="stylesheet" href="{BASE_PATH}static/style.css">
+<meta name="google-site-verification" content="{GOOGLE_SITE_VERIFICATION}">
 </head>
 <body>
 <header class="site-header">
