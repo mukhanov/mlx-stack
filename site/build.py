@@ -26,6 +26,8 @@ from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timezone
 from pathlib import Path
 
+from markdown import render as render_markdown  # site/markdown.py, stdlib only
+
 # --- configuration ---------------------------------------------------------
 BASE_URL = "https://mukhanov.github.io/mlx-stack/"
 BASE_PATH = "/mlx-stack/"
@@ -45,6 +47,7 @@ ROOT = Path(__file__).resolve().parent
 PAGES_DIR = ROOT / "pages"
 STATIC_DIR = ROOT / "static"
 DOCS_DIR = ROOT.parent / "docs"
+CONTENT_DIR = ROOT / "content"
 OUT_DIR = ROOT / "_site"
 
 SCREENSHOTS = ["monitor.png", "models.png", "studio.png", "tools.png", "dsh-provider.png"]
@@ -81,6 +84,7 @@ def parse_page(path: Path) -> dict:
 
 def load_pages() -> list[dict]:
     pages = [parse_page(p) for p in sorted(PAGES_DIR.glob("*.html"))]
+    pages += [parse_article(p) for p in sorted(CONTENT_DIR.glob("articles/*.md"))]
     for p in pages:
         if not p.get("nav"):  # pages hidden from nav (404) get no position
             p["nav"] = ""
@@ -89,6 +93,14 @@ def load_pages() -> list[dict]:
             p["order"] = int(p.get("order") or 500)
     pages.sort(key=lambda p: (p["order"] is None, p["order"] or 0))
     return pages
+
+
+def parse_article(path: Path) -> dict:
+    """An article in site/content/articles/: front matter, then Markdown."""
+    meta = parse_page(path)
+    meta["slug"] = "articles/" + path.stem
+    meta["body"] = render_markdown(meta["body"])
+    return meta
 
 
 # --- URL helpers -----------------------------------------------------------
@@ -190,7 +202,7 @@ def layout(page: dict, nav: list[dict], prev: dict | None, nxt: dict | None) -> 
 def sitemap(pages: list[dict]) -> str:
     entries = []
     for p in pages:
-        if not p["nav"]:
+        if p["slug"] == "404":
             continue
         mtime = datetime.fromtimestamp(p["source"].stat().st_mtime, timezone.utc)
         lastmod = mtime.strftime("%Y-%m-%d")
@@ -295,6 +307,7 @@ def main() -> None:
             prev = nav[i - 1] if i > 0 else None
             nxt = nav[i + 1] if i + 1 < len(nav) else None
         out = OUT_DIR / f"{page['slug']}.html"
+        out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(layout(page, nav, prev, nxt), encoding="utf-8")
 
     for name in SCREENSHOTS:
