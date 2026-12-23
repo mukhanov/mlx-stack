@@ -946,6 +946,9 @@ struct ModelManagerView: View {
                         if model.modality.showsImage, let runtime = model.imageRuntime, !runtime.ready {
                             ImageRuntimeBanner(runtime: runtime, model: model)
                         }
+                        if let firstRun = panel.firstRun {
+                            FirstRunBanner(state: firstRun, running: panel.mainRunning)
+                        }
                         if !model.hasLoadedCatalog, model.error == nil,
                            model.downloaded.isEmpty, model.imageModels.isEmpty, model.models.isEmpty {
                             // the catalog's first load: say so, instead of empty
@@ -2170,6 +2173,61 @@ struct ImageRuntimeBanner: View {
                 Button("Install image runtime") { Task { await model.installImageRuntime() } }
                     .buttonStyle(.borderedProminent)
             }
+        }
+        .padding(10)
+        .background(C.fill(0.04), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// The first run of a fresh install: the app is downloading — or has just
+/// loaded — the model it recommends for this Mac. Shown until the app quits.
+struct FirstRunBanner: View {
+    let state: Snapshot.FirstRun
+    let running: Bool
+
+    private var name: String {
+        (state.model ?? "").split(separator: "/").last.map(String.init) ?? (state.model ?? "")
+    }
+
+    private var ended: Bool { ["cancelled", "failed", "downloaded"].contains(state.phase) }
+    private var busy: Bool { state.phase == "choosing" || state.phase == "downloading" }
+
+    private var download: String {
+        var text = "First run: downloading \(name) for this Mac"
+        if state.total > 0 { text += " · \(humanBytes(state.bytes))/\(humanBytes(state.total))" }
+        if state.paused { text += " · paused" }
+        return text + ". It loads by itself when the download finishes; pause or cancel it under Downloaded."
+    }
+
+    private var text: String {
+        switch state.phase {
+        case "choosing":
+            return "Setting up this Mac: choosing a model that fits its memory…"
+        case "downloading":
+            return download
+        case "cancelled":
+            return "First run: the download of \(name) was cancelled. Pick a model in the catalog below."
+        case "failed":
+            return "First run: setup did not finish — \(state.reason ?? "unknown reason"). Pick a model in the catalog below."
+        case "downloaded":
+            return "\(name) is downloaded but not loaded — \(state.reason ?? "unknown reason"). Load it under Downloaded."
+        default:
+            let verb = running ? "is running" : "is loading"
+            return "First run: \(name) \(verb) for this Mac. Your coding agents' configurations were backed up and updated; Tools lists them and can roll back."
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: ended ? "exclamationmark.triangle.fill"
+                : busy ? "arrow.down.circle" : "checkmark.circle")
+                .foregroundStyle(ended ? C.red : busy ? C.cyan : C.green)
+                .accessibilityHidden(true)
+            Text(text).font(.callout).foregroundStyle(C.fg).lineLimit(3)
+            if state.phase == "downloading", state.total > 0 {
+                ProgressView(value: Double(state.bytes), total: Double(state.total)).frame(width: 160)
+            }
+            Spacer()
         }
         .padding(10)
         .background(C.fill(0.04), in: RoundedRectangle(cornerRadius: 8))

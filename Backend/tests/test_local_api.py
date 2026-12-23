@@ -21,7 +21,7 @@ SNAPSHOT_KEYS = {
     "model", "small_model", "launch_error", "backend", "uptime_seconds",
     "max_input", "config_home", "available_models", "can_switch", "ports",
     "cpu", "memory", "swap", "processes", "process_summary", "top_eaters",
-    "main", "small", "clients", "config_backup", "logs",
+    "main", "small", "clients", "config_backup", "logs", "first_run",
 }
 SETTINGS_KEYS = {
     "settings", "defaults", "kv_bytes_per_token", "effective_ctx", "model_ctx",

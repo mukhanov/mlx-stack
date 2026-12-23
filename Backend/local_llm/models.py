@@ -14,7 +14,9 @@ GGUF_LORAS = {
     },
 }
 
-# what to recommend on a machine with at least this much RAM (GB)
+# the checkpoints to recommend, for machines with at least this much RAM (GB),
+# largest tier first. A tier is skipped when its checkpoint's own estimate
+# does not fit the machine's memory
 _FITS_RAM = (
     (80, "mlx-community/Qwen3-235B-A22B-3bit"),
     (24, "mlx-community/Qwen3-30B-A3B-4bit"),
@@ -56,8 +58,21 @@ _RAM_RES = tuple(
     for pat, gb in sorted(_RAM_TABLE, key=lambda t: -len(t[0])))
 
 
+def models_for_ram(ram: int) -> list[str]:
+    """The RAM tiers' checkpoints that fit `ram` GB by their own estimate,
+    the largest tier first and without repeats: the order to try them in
+    when the first choice is ruled out for another reason (disk space)."""
+    fitting = [model for gb, model in _FITS_RAM
+               if ram >= gb and (ram_estimate_gb(model) or 0) <= ram]
+    return list(dict.fromkeys(fitting)) or [_FITS_RAM[-1][1]]
+
+
 def recommend_for_ram(ram: int) -> str:
-    return next(model for gb, model in _FITS_RAM if ram >= gb)
+    """The checkpoint for a machine with `ram` GB: the first one that fits,
+    which is what the catalog can also show. A tier whose checkpoint is too
+    large for the machine is skipped: the catalog offers only models that
+    fit, so its "recommended" mark could never be seen there."""
+    return models_for_ram(ram)[0]
 
 
 def parse_model(mid: str):

@@ -7,6 +7,10 @@ General system support is in [compatibility](compatibility.md).
 
 ## Install and first launch
 
+### The app downloaded a model by itself
+
+That is the first run. When no model had been downloaded yet and nothing else used the model port, the app chose the checkpoint recommended for this Mac's memory — the first one that also fits the free disk — downloaded it, loaded it and wrote the harness configurations. The Models screen says so while it happens. The decision is recorded in `~/.mlx-stack/setup.json` and is made once per Mac. To undo the configuration changes, see [Undoing agent-configuration changes](#undoing-agent-configuration-changes). To not have the first run at all: `install.sh --no-setup`, or write `{"outcome": "skipped"}` into `~/.mlx-stack/setup.json` before the first launch.
+
 ### macOS blocks the app or its bundled `uv`
 
 **Symptom.** On first `open -a "MLX Stack"` (or when the backend starts), macOS
@@ -52,6 +56,14 @@ first time an image model is downloaded or selected; `mflux-install.log` holds
 its installer output.
 
 ## Models and downloads
+
+### The first run did not finish
+
+**Symptom.** The Models banner says the first run failed or was cancelled, and no model is loaded.
+
+**Cause.** Not enough free disk for a recommended model, Hugging Face not answering when the size was asked, the download stopping, or a stack started from a terminal holding the model port when the download ended — that model is then under Downloaded, ready for **Load…**.
+
+**Fix.** Free disk or restore the network, then download a model by hand: the first run is not repeated.
 
 ### A Hugging Face download fails, stalls, or resumes at 0
 

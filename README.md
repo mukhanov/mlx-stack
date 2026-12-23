@@ -1,6 +1,6 @@
 # MLX Stack
 
-[![Release](https://img.shields.io/github/v/release/mukhanov/mlx-stack)](https://github.com/mukhanov/mlx-stack/releases) [![Homebrew cask](https://img.shields.io/badge/homebrew-cask-blue)](https://github.com/mukhanov/homebrew-mlx-stack) [![Platform](https://img.shields.io/badge/macOS%2014%2B-Apple%20Silicon-blue)](#install) [![Tests](https://img.shields.io/badge/tests-304%20passing-brightgreen)](#tests) [![License](https://img.shields.io/badge/license-MIT-blue)](#license)
+[![Release](https://img.shields.io/github/v/release/mukhanov/mlx-stack)](https://github.com/mukhanov/mlx-stack/releases) [![Homebrew cask](https://img.shields.io/badge/homebrew-cask-blue)](https://github.com/mukhanov/homebrew-mlx-stack) [![Platform](https://img.shields.io/badge/macOS%2014%2B-Apple%20Silicon-blue)](#install) [![Tests](https://img.shields.io/badge/tests-321%20passing-brightgreen)](#tests) [![License](https://img.shields.io/badge/license-MIT-blue)](#license)
 
 Turn an Apple Silicon Mac into a local AI server for text and images. MLX Stack is a native macOS menu-bar app that runs language models through [MLX](https://github.com/ml-explore/mlx-lm), [llama.cpp](https://github.com/ggml-org/llama.cpp) or — for GGUF weights — [Phollama](https://github.com/yuuichieguchi/Phollama), and image models through [MFLUX](https://github.com/mflux-community/mflux), connects them to coding agents over localhost and shows their speed, context and memory use. The Python backend and `uv` ship inside the app; separate Python and `uv` installations are not required. Models and coding-agent CLIs are not bundled.
 
@@ -46,7 +46,15 @@ One glance at what the model is doing and what it costs the machine.
 
 ## Install
 
-Requirements: macOS 14 or later on Apple Silicon, and a Homebrew version with the `brew trust` command.
+Requirements: macOS 14 or later on Apple Silicon.
+
+```console
+curl -fsSL https://github.com/mukhanov/mlx-stack/releases/latest/download/install.sh | sh
+```
+
+One command. It puts `MLX Stack.app` in `/Applications` — through Homebrew when that is installed, otherwise from the release zip with its SHA-256 checked — and opens it. The backend and `uv` travel inside the bundle; no Python installation or terminal setup is needed. On its first launch the app sets the Mac up by itself (see [Quickstart](#quickstart)): the model recommended for this Mac's memory, loaded, and the coding agents pointed at it. `sh -s -- <org/model>` names the model instead, `--no-setup` installs without setting anything up, `--no-open` leaves the app closed and `--dest <dir>` chooses the folder.
+
+By hand, with a Homebrew version that has the `brew trust` command:
 
 ```console
 brew tap mukhanov/mlx-stack
@@ -54,8 +62,6 @@ brew trust mukhanov/mlx-stack
 brew install --cask mlx-stack
 open -a "MLX Stack"
 ```
-
-The cask puts `MLX Stack.app` in `/Applications`. The backend and `uv` travel inside the bundle; no Python installation or terminal setup is needed.
 
 Prefer a file? Download [`releases/MLXStack-v0.3.0.zip`](https://github.com/mukhanov/mlx-stack/releases/download/v0.3.0/MLXStack-v0.3.0.zip) and [its SHA-256 manifest](https://github.com/mukhanov/mlx-stack/releases/download/v0.3.0/MLXStack-v0.3.0.zip.sha256), verify the archive with `shasum -a 256 -c MLXStack-v0.3.0.zip.sha256`, and unzip it into `/Applications`.
 
@@ -70,21 +76,23 @@ This removes quarantine from the entire app and is required for the bundled back
 
 On first launch the app creates `~/.mlx-stack/mlx-stack-venv`, obtains Python 3.12 if needed and installs the backend's dependencies. A fresh setup needs internet access; catalog refreshes, model downloads and managed backend downloads need it later too. An existing `~/.ollmlx` is migrated to `~/.mlx-stack` and kept as a compatibility symlink.
 
+**The first launch also sets the Mac up.** When no model has been downloaded yet and nothing else uses the model port, the app downloads the checkpoint recommended for this Mac's memory — the first one that also fits the free disk — loads it and writes the harness configurations described below. That decision is written to `~/.mlx-stack/setup.json` once, whatever its outcome, and is never made again. A record written beforehand steers it: `{"outcome": "requested", "model": "org/model"}` names the model, `{"outcome": "skipped"}` opts out; `install.sh` does the same with `<org/model>` or `--no-setup`.
+
 The backend declares four direct Python dependencies — `mlx-lm`, `huggingface-hub`, `psutil` and `pillow` — and their transitive dependencies are installed into the private environment.
 
 Image generation needs a second, separate environment with the MFLUX runtime. It is **not** part of the first launch: the app installs it with its bundled `uv` (about 210 MB, `mflux==0.24.0` with every dependency pinned in `Backend/runtimes/mflux/uv.lock`) the first time you download or select an image model, into `~/.mlx-stack/runtimes/mflux/venv`. Users who only serve language models never download it.
 
 ## Quickstart
 
-1. Open **Models**, download an MLX or GGUF model that fits your available memory and choose **Load…**. The first download can be large.
-2. Review the launch parameters and the affected agent-configuration paths, then explicitly approve the backup and configuration changes. MLX Stack starts the main and helper model servers and the client proxy, then writes the supported harness configurations described below.
-3. Start an installed coding agent. For example, with omp installed:
+1. Open **MLX Stack**. On its first launch the app sets the Mac up by itself: it downloads the model recommended for this Mac's memory, loads it, and backs up and updates the coding agents' configurations. The Models screen shows the download — pause or cancel it there — and then says what the first run did. A Mac that already has models, or a stack started from a terminal, is left alone.
+2. Start an installed coding agent. For example, with omp installed:
 
    ```console
    omp --model ollmlx/local
    ```
 
    Commands and configuration paths for pi, opencode, Claude Code and dsh are in [Use with coding agents](#use-with-coding-agents) and in the app's **Tools** screen.
+3. For another model, open **Models**, download an MLX or GGUF model that fits your available memory and choose **Load…**. Review the launch parameters and the affected agent-configuration paths, then approve the backup and configuration changes. MLX Stack starts the main and helper model servers and the client proxy, then writes the supported harness configurations described below.
 
 ## Models
 
@@ -299,6 +307,7 @@ Ports and limits are set with environment variables. In the app, the launch para
 ├── context-settings.json   stack-wide context and prompt-cache limits
 ├── launch.json             stage of the model being loaded, removed when it serves
 ├── controller.json         ownership record that re-adopts the app's stack after a relaunch
+├── setup.json              the first run's one decision: the model it set up, or why it did not
 ├── downloads.json          unfinished downloads
 ├── deleted-models.json     models deleted locally
 ├── favorites.json          starred models, pinned to the top of Downloaded

@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A one-command installer, `install.sh`: it puts the app in `/Applications` — through Homebrew
+  when that is installed, otherwise from the release zip with its SHA-256 checked — and opens
+  it. `sh -s -- <org/model>` names the model to set up with, `--no-setup` installs only,
+  `--no-open` leaves the app closed and `--dest <dir>` chooses the folder.
+- The first launch sets a fresh install up by itself. When no model has been downloaded yet
+  and nothing else uses the model port, the app downloads the checkpoint recommended for this
+  Mac's memory — the first one that also fits the free disk — loads it and writes the coding
+  agents' configurations, which are backed up first. The Models screen shows the download and
+  says what the first run did. The decision is recorded in `~/.mlx-stack/setup.json` once; a
+  record written beforehand names the model (`{"outcome": "requested", "model": "org/model"}`)
+  or opts out (`{"outcome": "skipped"}`).
+
+### Fixed
+
+- The checkpoint recommended for a Mac now fits its memory by the project's own estimate. On
+  16 GB it named a 20 GB model and on 80–96 GB a 107 GB one, and since the catalog hides what
+  does not fit, that mark could never be seen there. 16 GB now gets `Qwen3-8B-4bit`, 24–96 GB
+  `Qwen3-30B-A3B-4bit` and 128 GB and up `Qwen3-235B-A22B-3bit`.
+
 ## v0.3.0 — 2026-12-23
 
 ### Added
