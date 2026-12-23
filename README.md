@@ -57,7 +57,7 @@ open -a "MLX Stack"
 
 The cask puts `MLX Stack.app` in `/Applications`. The backend and `uv` travel inside the bundle; no Python installation or terminal setup is needed.
 
-Prefer a file? Download [`releases/MLXStack-v0.2.2.zip`](https://github.com/mukhanov/mlx-stack/releases/download/v0.2.2/MLXStack-v0.2.2.zip) and [its SHA-256 manifest](https://github.com/mukhanov/mlx-stack/releases/download/v0.2.2/MLXStack-v0.2.2.zip.sha256), verify the archive with `shasum -a 256 -c MLXStack-v0.2.2.zip.sha256`, and unzip it into `/Applications`.
+Prefer a file? Download [`releases/MLXStack-v0.3.0.zip`](https://github.com/mukhanov/mlx-stack/releases/download/v0.3.0/MLXStack-v0.3.0.zip) and [its SHA-256 manifest](https://github.com/mukhanov/mlx-stack/releases/download/v0.3.0/MLXStack-v0.3.0.zip.sha256), verify the archive with `shasum -a 256 -c MLXStack-v0.3.0.zip.sha256`, and unzip it into `/Applications`.
 
 Current releases are ad-hoc signed, not Developer ID signed or notarized, so macOS Gatekeeper can warn about or block the app and its bundled `uv`. After verifying the checksum, explicitly allow the verified bundle to run:
 
