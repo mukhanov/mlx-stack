@@ -9,7 +9,7 @@ import psutil
 
 from . import applog, clients, hf, llmfit, models, servers, ui, widget
 from .applog import log
-from .config import Config, write_json
+from .config import GGUF_ENGINES, Config, write_json
 from .net import HOST
 
 USAGE = """\
@@ -29,9 +29,10 @@ Usage:
   local-llm widget                      open MLX Stack.app
 
 <org/model> is a Hugging Face repository. MLX weights run on mlx_lm.server,
-GGUF weights on llama-server (downloaded on first use). [quant] names a GGUF
-quantization — file name, quant name or a substring of it; the default is the
-largest that fits free RAM.
+GGUF weights on llama-server or on Phollama (OLLMLX_GGUF_ENGINE=phollama); both
+servers are downloaded on first use. [quant] names a GGUF quantization — file
+name, quant name or a substring of it; the default is the largest that fits
+free RAM.
 
 serve fetches the model when it is missing, starts the model server (:19797),
 the helper model for fast calls (:8081) and the client proxy (:4000), previews
@@ -43,8 +44,10 @@ Environment: MLX_PORT, MLX_SMALL_PORT, PROXY_PORT, WIDGET_PORT,
 MLX_STACK_HOME, HF_HUB_CACHE, HF_TOKEN; launch settings MLX_MAX_CTX,
 MLX_PROMPT_CACHE_BYTES, MLX_KV_BITS, MLX_KV_GROUP_SIZE, LOAD_TIMEOUT,
 CLIENT_TIMEOUT, OLLMLX_TEMP, OLLMLX_TOP_P, OLLMLX_TOP_K, OLLMLX_MIN_P,
-OLLMLX_MAX_TOKENS; OLLMLX_SMALL_MODEL (helper model), OLLMLX_LLAMA_SERVER
-(path to a llama-server binary; default: a managed download)."""
+OLLMLX_MAX_TOKENS, OLLMLX_GGUF_ENGINE (llama.cpp or phollama, for GGUF models);
+OLLMLX_SMALL_MODEL (helper model), OLLMLX_LLAMA_SERVER (path to a llama-server
+binary; default: a managed download), OLLMLX_PHOLLAMA (path to a Phollama
+binary; default: a managed download)."""
 
 
 class LaunchProgress:
@@ -62,8 +65,8 @@ class LaunchProgress:
         except OSError:
             pass   # progress is for the window: it must not break a launch
 
-    def stage(self, name: str) -> None:
-        self._write(stage=name)
+    def stage(self, name: str, **fields) -> None:
+        self._write(stage=name, **fields)
 
     def done(self) -> None:
         try:
@@ -204,6 +207,27 @@ def _gguf_prepare(cfg: Config, model: str, quant: str | None = None):
     return path
 
 
+def _gguf_engine(cfg: Config, model: str, gguf: bool, lora: bool) -> str:
+    """Which engine serves the model (config.GGUF_ENGINES): the one its
+    launch settings name for GGUF weights, llama.cpp for MLX weights and
+    for a LoRA alias (Phollama cannot apply adapters). An engine this Mac
+    cannot run is refused before anything is started."""
+    engine = cfg.gguf_engine if gguf else "llama.cpp"
+    if engine not in GGUF_ENGINES:
+        raise SystemExit(f"   OLLMLX_GGUF_ENGINE={engine} — expected"
+                         f" {' or '.join(GGUF_ENGINES)}")
+    if engine == "phollama":
+        if lora:
+            ui.warn(f"{model}: Phollama cannot apply LoRA adapters —"
+                    " serving it with llama.cpp")
+            return "llama.cpp"
+        from . import phollama   # local import: keeps non-GGUF starts lean
+        reason = phollama.unavailable(cfg.phollama)
+        if reason:
+            raise SystemExit(f"   {reason}")
+    return engine
+
+
 def _boot(cfg: Config, model: str, quant: str | None,
           progress: LaunchProgress) -> bool:
     """Bring the stack up and return True once it is serving: pick and
@@ -230,8 +254,9 @@ def _boot(cfg: Config, model: str, quant: str | None,
     progress.stage("prepare")
     # whatever an interrupted run left on these ports must not hold RAM
     servers.stop_stale(cfg)
-    # GGUF repos run llama-server in the mlx slot; everything above the
-    # port (proxy, clients, the desktop app) doesn't care which one it is.
+    # GGUF repos run llama-server in the mlx slot — or Phollama when the
+    # model's launch settings say so; everything above the port (proxy,
+    # clients, the desktop app) doesn't care which one it is.
     # A registered LoRA alias downloads its exact base and adapter instead
     # of treating the PEFT repo as standalone MLX weights.
     lora = models.GGUF_LORAS.get(model)
@@ -240,12 +265,14 @@ def _boot(cfg: Config, model: str, quant: str | None,
         cfg, weights_model, quant or (lora["quant"] if lora else None))
     lora_path = (_gguf_prepare(cfg, lora["repo"], lora["file"])
                  if lora else None)
-    backend = "llama" if gguf_path else "mlx"
+    engine = _gguf_engine(cfg, model, bool(gguf_path), bool(lora_path))
+    backend = ("mlx" if gguf_path is None
+               else "phollama" if engine == "phollama" else "llama")
     log.info("stack start: model=%s backend=%s mlx=:%d small=:%d proxy=:%d",
              model, backend, cfg.mlx_port, cfg.mlx_small_port,
              cfg.proxy_port)
     ui.info(f"Model: {model}"
-            + (f" · {gguf_path.name} (GGUF)" if gguf_path else "")
+            + (f" · {gguf_path.name} (GGUF · {engine})" if gguf_path else "")
             + (f" + {lora_path.name} (LoRA)" if lora_path else ""))
     if gguf_path:
         # the quant file and optional LoRA are the whole download;
@@ -338,11 +365,10 @@ def _boot(cfg: Config, model: str, quant: str | None,
              "gguf_path": str(gguf_path) if gguf_path else None,
              "lora_path": str(lora_path) if lora_path else None}
     servers.start_proxy(cfg, model, small_ok)
-    progress.stage("weights")
-    state["big"] = (servers.start_llama(cfg, state["gguf_path"], model,
-                                        max_input, state["lora_path"])
-                    if gguf_path
-                    else servers.start_mlx(cfg, model, max_input))
+    # The backend goes into the record: the window shows a Phollama load
+    # without a percentage (it reports none, and its RSS is not its weights)
+    progress.stage("weights", backend=backend)
+    state["big"] = servers.start_big(cfg, model, state, max_input)
     if small_ok:
         progress.stage("helper")
         state["small"] = servers.start_mlx_small(cfg)

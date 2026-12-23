@@ -1,8 +1,8 @@
 # MLX Stack
 
-[![Release](https://img.shields.io/github/v/release/mukhanov/mlx-stack)](https://github.com/mukhanov/mlx-stack/releases) [![Homebrew cask](https://img.shields.io/badge/homebrew-cask-blue)](https://github.com/mukhanov/homebrew-mlx-stack) [![Platform](https://img.shields.io/badge/macOS%2014%2B-Apple%20Silicon-blue)](#install) [![Tests](https://img.shields.io/badge/tests-276%20passing-brightgreen)](#tests) [![License](https://img.shields.io/badge/license-MIT-blue)](#license)
+[![Release](https://img.shields.io/github/v/release/mukhanov/mlx-stack)](https://github.com/mukhanov/mlx-stack/releases) [![Homebrew cask](https://img.shields.io/badge/homebrew-cask-blue)](https://github.com/mukhanov/homebrew-mlx-stack) [![Platform](https://img.shields.io/badge/macOS%2014%2B-Apple%20Silicon-blue)](#install) [![Tests](https://img.shields.io/badge/tests-304%20passing-brightgreen)](#tests) [![License](https://img.shields.io/badge/license-MIT-blue)](#license)
 
-Turn an Apple Silicon Mac into a local AI server for text and images. MLX Stack is a native macOS menu-bar app that runs language models through [MLX](https://github.com/ml-explore/mlx-lm) or [llama.cpp](https://github.com/ggml-org/llama.cpp) and image models through [MFLUX](https://github.com/mflux-community/mflux), connects them to coding agents over localhost and shows their speed, context and memory use. The Python backend and `uv` ship inside the app; separate Python and `uv` installations are not required. Models and coding-agent CLIs are not bundled.
+Turn an Apple Silicon Mac into a local AI server for text and images. MLX Stack is a native macOS menu-bar app that runs language models through [MLX](https://github.com/ml-explore/mlx-lm), [llama.cpp](https://github.com/ggml-org/llama.cpp) or — for GGUF weights — [Phollama](https://github.com/yuuichieguchi/Phollama), and image models through [MFLUX](https://github.com/mflux-community/mflux), connects them to coding agents over localhost and shows their speed, context and memory use. The Python backend and `uv` ship inside the app; separate Python and `uv` installations are not required. Models and coding-agent CLIs are not bundled.
 
 *MLX Stack here is the native macOS app — not the unrelated `mlx-stack` package on PyPI.*
 
@@ -22,7 +22,7 @@ flowchart LR
     W -->|supervises| X[MFLUX worker<br>image model]
 ```
 
-All services bind to `127.0.0.1` only; the MFLUX worker is a child of the local API and has no port of its own. The local API rejects requests with a browser `Origin` or a non-local `Host`, so a web page cannot use it to load, stop or delete models. The client proxy checks `Host` and requires its local key except on health endpoints. The two model servers take no key: any local process that can reach their ports can call them. Loopback binding is not a security boundary between users of the same Mac.
+All services bind to `127.0.0.1` only; the MFLUX worker is a child of the local API and has no port of its own. The local API rejects requests with a browser `Origin` or a non-local `Host`, so a web page cannot use it to load, stop or delete models. The client proxy checks `Host` and requires its local key except on health endpoints. The model servers take no key — any local process that can reach their ports can call them — except Phollama, which requires the local key. Loopback binding is not a security boundary between users of the same Mac.
 
 ## What it looks like
 
@@ -95,9 +95,10 @@ Image generation needs a second, separate environment with the MFLUX runtime. It
 - The metadata line under a model's name ends with its **release date** (llmfit's catalog, or Hugging Face `createdAt` for fresh repositories, cached in `repo-dates.json`). The details panel below adds **Released** and **Downloaded** — the day the checkpoint first landed on this Mac.
 - Only models that fit this Mac's RAM are offered in the catalog (text and image checkpoints alike); oversized models never appear, so there is no dead-end download. Downloaded models always stay listed.
 - MLX repositories are served by `mlx_lm.server`. GGUF repositories are served by llama.cpp's `llama-server`; a macOS arm64 build is selected from GitHub releases on first use and cached by build tag under `~/.mlx-stack/llama.cpp`.
+- A GGUF model can also be served by [Phollama](https://github.com/yuuichieguchi/Phollama): pick it under **Engine** in the launch parameters. The engine is offered on macOS 27 or later, the minimum of Phollama's release binary; a Phollama built for an older macOS can be named with `OLLMLX_PHOLLAMA`. Its release is pinned and SHA-256 verified like llama.cpp's and cached under `~/.mlx-stack/phollama`. MLX Stack starts it with its web UI and its web, file, shell and MCP tools switched off, and sends a request the model's sampling settings whenever the request names none. It reports no loading progress, so the bar animates until the model is ready. LoRA aliases always run on llama.cpp.
 - Downloads run in the background while the loaded models keep serving. They show percentage, bytes and speed, can be paused, resumed and cancelled, and resume after a restart.
 - Deleted models are remembered and marked in the catalog; they come back only through an explicit download.
-- **Load…** opens the launch parameters: context and prompt cache sized against a shared RAM budget, KV-cache quantization, sampling (temperature, top-p, top-k, min-p), max tokens and the load and client timeouts, with a live forecast of memory use once the cache is full. They are saved per model in `~/.mlx-stack/model-settings.json`; **Defaults** returns to the stack-wide values.
+- **Load…** opens the launch parameters: for GGUF models the engine (llama.cpp or Phollama), context and prompt cache sized against a shared RAM budget, KV-cache quantization, sampling (temperature, top-p, top-k, min-p), max tokens and the load and client timeouts, with a live forecast of memory use once the cache is full. They are saved per model in `~/.mlx-stack/model-settings.json`; **Defaults** returns to the stack-wide values.
 - Loading shows what is happening right away: the model's row and Monitor show a progress bar with the stage and the elapsed seconds. It fills as the weights come into memory (resident memory against their size on disk), then goes through *Starting helper model* and *Warming up*. A failed start is reported with its reason.
 - Models can be loaded from the window or from the status-bar menu. A stack started from a terminal is shown in Monitor and Tools but never taken over; while it occupies the model port, Load/Unload are disabled with the reason and a **Stop stack…** button (confirmed, terminates only that stack's servers on the app's ports). A model the app itself launched survives an app relaunch and is adopted back (via `controller.json` and an `--app-run` process marker), so Unload keeps working.
 
@@ -238,12 +239,12 @@ For Codex, OMP, Cursor and Claude Desktop the **Tools** screen shows the exact s
 ## Privacy and limits
 
 - MLX Stack's proxy and model traffic stays on loopback; it does not use a hosted inference API. Coding agents are separate programs and can have their own telemetry, update checks or other network traffic.
-- Dependency installation (the backend's, and the MFLUX runtime when an image model is first selected) contacts Python package indexes. Model search and downloads contact Hugging Face; its DNS fallback can contact Cloudflare's `1.1.1.1` DNS-over-HTTPS service. The hardware catalog comes from the llmfit repository on GitHub. Managed llama.cpp and optional model-runtime downloads also contact GitHub. An optional Hugging Face token is used for Hugging Face requests.
+- Dependency installation (the backend's, and the MFLUX runtime when an image model is first selected) contacts Python package indexes. Model search and downloads contact Hugging Face; its DNS fallback can contact Cloudflare's `1.1.1.1` DNS-over-HTTPS service. The hardware catalog comes from the llmfit repository on GitHub. Managed llama.cpp, Phollama and optional model-runtime downloads also contact GitHub. An optional Hugging Face token is used for Hugging Face requests.
 - Only the chat/model and image API operations listed above are documented; this is not a complete implementation of every OpenAI or Anthropic API endpoint.
 - Generated images, their prompts and reference copies are stored under `~/.mlx-stack/images` until deleted; nothing is uploaded. Prompts and reference images are not written to logs. Image models keep their own licenses (table above); several are gated on Hugging Face.
 - Image RAM figures are estimates until the first generation measures the peak. LoRA adapters are local `.safetensors` files only. ControlNet, MFLUX's PiD decode, Redux, Depth and in-context variants are not exposed. MFLUX's text encoders stay resident in the worker, so peak memory is higher than MFLUX's command line, which frees them during denoising.
 - Fit scores, RAM forecasts and estimated tokens per second are guidance, not reproducible performance measurements. Model size, available memory, context length and cache settings can prevent a model from loading or serving a session.
-- The managed llama.cpp build and its SHA-256 are pinned by the MLX Stack release and verified before installation. For a custom, already installed server, set `OLLMLX_LLAMA_SERVER`.
+- The managed llama.cpp and Phollama builds and their SHA-256 are pinned by the MLX Stack release and verified before installation. For a custom, already installed server, set `OLLMLX_LLAMA_SERVER` or `OLLMLX_PHOLLAMA`.
 - The app is local-only and is not designed to expose models to other machines or to isolate multiple local users.
 
 ## Backend without the app
@@ -275,6 +276,8 @@ Ports and limits are set with environment variables. In the app, the launch para
 | `OLLMLX_TEMP`, `OLLMLX_TOP_P`, `OLLMLX_TOP_K`, `OLLMLX_MIN_P` | `0.0`, `1.0`, `0`, `0.0` | Sampling defaults of the model server |
 | `OLLMLX_MAX_TOKENS` | `32768` | Longest answer, in tokens |
 | `OLLMLX_SMALL_MODEL`, `OLLMLX_LLAMA_SERVER` | | Helper model; path to a `llama-server` binary |
+| `OLLMLX_GGUF_ENGINE` | `llama.cpp` | Engine for GGUF models: `llama.cpp` or `phollama` |
+| `OLLMLX_PHOLLAMA` | | Path to a Phollama binary; default: a managed download |
 | `MLX_STACK_HOME` | `~/.mlx-stack` | Settings, configuration and logs |
 
 ## Files
@@ -286,10 +289,11 @@ Ports and limits are set with environment variables. In the app, the launch para
 ├── config-backups/         timestamped agent config snapshots and manifests
 ├── logs/                   app.log, mlx-stack.log, mlx-server.log, mlx-small.log,
 │                           proxy.log, mlx-watchdog.log, llama-server.log,
-│                           mflux.log (worker), mflux-install.log
+│                           phollama.log, mflux.log (worker), mflux-install.log
 ├── runtimes/mflux/         the MFLUX runtime: venv/ and state.json (installed on demand)
 ├── images/                 outputs/, thumbnails/, references/, metadata/, jobs.json
 ├── llama.cpp/              cached llama-server builds for GGUF models
+├── phollama/               cached Phollama releases, the other GGUF engine
 ├── model-settings.json     launch parameters per model
 ├── image-settings.json     generation settings per image model, resource policy, measured peaks
 ├── context-settings.json   stack-wide context and prompt-cache limits

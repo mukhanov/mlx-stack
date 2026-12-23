@@ -188,6 +188,7 @@ All logs live under `~/.mlx-stack/logs/` (README, *Files*):
 | `mlx-stack.log` | backend startup: venv install, model load stages, config writes |
 | `mlx-server.log`, `mlx-small.log` | the main and helper MLX model servers |
 | `llama-server.log` | the llama.cpp server for GGUF models |
+| `phollama.log` | the Phollama server, for GGUF models whose engine is Phollama |
 | `proxy.log` | the client proxy on :4000 — request errors, key and host rejections |
 | `mlx-watchdog.log` | model-server restarts |
 | `mflux.log`, `mflux-install.log` | the image worker and its runtime installer |

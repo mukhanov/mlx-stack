@@ -42,9 +42,10 @@ management, and the user can tell from the menu bar what the Mac is doing.
 - Agent configurations are generated as canonical copies under `~/.mlx-stack/configs` with
   symlinks where each tool expects them; dsh is configured through an overlay, never by
   rewriting its own file. The app never edits a tool's config in place.
-- Real loading progress (stage, percent from RSS, elapsed), never a timer.
+- Real loading progress (stage, percent from RSS, elapsed), never a timer. Phollama reports
+  none: its load shows an animated bar and the elapsed seconds.
 - No telemetry from MLX Stack. Its only network use is model downloads, the llmfit catalog,
-  llama.cpp releases and DNS-over-HTTPS resolution for those.
+  llama.cpp and Phollama releases and DNS-over-HTTPS resolution for those.
 - Loopback-only ports with `Host`/`Origin` guards on the local API and the proxy.
 
 ## Operating Context
@@ -53,7 +54,7 @@ management, and the user can tell from the menu bar what the Mac is doing.
   the window, ⌘Q quits; the status menu shows the current state without opening the window.
 - Ports: main model `19797`, helper `8081`, client proxy `4000`, app API `19798`.
 - Files live under `~/.mlx-stack` (logs, configs, images, runtimes); llama.cpp under
-  `~/.mlx-stack/llama.cpp`.
+  `~/.mlx-stack/llama.cpp`, Phollama under `~/.mlx-stack/phollama`.
 - Distribution: Homebrew cask via `brew tap mukhanov/mlx-stack`, `brew trust`, plus a release
   zip. The app is ad-hoc signed; the README says what Gatekeeper does with that.
 - Package and launcher names `local_llm` / `local-llm` are load-bearing for spawning and
@@ -62,7 +63,8 @@ management, and the user can tell from the menu bar what the Mac is doing.
 
 ## Capabilities and Constraints
 
-- Text models: MLX (`mlx-lm`) and GGUF (`llama.cpp`) serving, per-model context, cache and
+- Text models: MLX (`mlx-lm`) and GGUF serving — llama.cpp by default, Phollama as a
+  per-model alternative on macOS 27+ (no LoRA adapters) — with per-model context, cache and
   sampling settings, download management from Hugging Face including gated models (token
   file `~/.mlx-stack/hf-token`, read on every request; editable in Tools).
 - Image generation (Studio): MFLUX runtime, FLUX/Z-Image-class checkpoints, text-to-image,
@@ -71,8 +73,8 @@ management, and the user can tell from the menu bar what the Mac is doing.
 - Monitor: real generation speed, request counts, TTFT and prompt-cache hits, context usage,
   memory and swap, CPU and cores, per-process memory, log tail.
 - Known limits to keep stating honestly: model servers on `19797`/`8081` are callable by any
-  local process without a key (`mlx-lm` has no `--api-key`); loopback separates this Mac from
-  the network, not one user of the Mac from another.
+  local process without a key (`mlx-lm` has no `--api-key`; Phollama takes the local key);
+  loopback separates this Mac from the network, not one user of the Mac from another.
 - The app follows the system appearance (Dark and Light); the README screenshots are dark.
 
 ## Brand Commitments

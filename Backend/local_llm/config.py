@@ -19,8 +19,12 @@ SETTING_ENV = {
     "top_k": "OLLMLX_TOP_K",
     "min_p": "OLLMLX_MIN_P",
     "max_tokens": "OLLMLX_MAX_TOKENS",
+    "gguf_engine": "OLLMLX_GGUF_ENGINE",
 }
 FLOAT_SETTINGS = ("temperature", "top_p", "min_p")
+STR_SETTINGS = ("gguf_engine",)   # names, not numbers
+# Engines that can serve GGUF weights; the first one is the default
+GGUF_ENGINES = ("llama.cpp", "phollama")
 
 # What clients call the two model servers; the proxy maps these to the
 # models that are actually loaded.
@@ -42,6 +46,7 @@ _SETTING_LIMITS = (
     ("max_ctx", 4096, 262_144, "context must be between 4K and 262K tokens"),
     ("prompt_cache_bytes", 0, 512 * 1024**3,
      "prompt cache must be between 0 and 512 GB"),
+    ("gguf_engine", GGUF_ENGINES, None, "engine must be llama.cpp or phollama"),
 )
 
 
@@ -102,7 +107,8 @@ def launch_settings_from(payload: dict) -> dict:
     """Launch settings as the app's form sends them. ValueError names the
     first value that is missing or out of range."""
     try:
-        values = {name: float(payload[name]) if name in FLOAT_SETTINGS
+        values = {name: payload[name] if name in STR_SETTINGS
+                  else float(payload[name]) if name in FLOAT_SETTINGS
                   else int(payload[name]) for name in SETTING_ENV}
     except (KeyError, TypeError, ValueError):
         raise ValueError("expected all model launch settings") from None
@@ -162,6 +168,11 @@ class Config:
     # llama-server binary for GGUF models: explicit path, or empty = PATH,
     # or the managed download under ~/.mlx-stack/llama.cpp (llamacpp.py)
     llama_server: str = ""
+    # engine for GGUF models (GGUF_ENGINES): a launch setting like the others
+    gguf_engine: str = "llama.cpp"
+    # Phollama binary: the file OLLMLX_PHOLLAMA names, else empty = the
+    # managed download under ~/.mlx-stack/phollama (phollama.py)
+    phollama: str = ""
 
     @property
     def claude_cfg(self) -> Path:
@@ -239,4 +250,6 @@ class Config:
             min_p=float(os.environ.get("OLLMLX_MIN_P", "0.0")),
             max_tokens=int(os.environ.get("OLLMLX_MAX_TOKENS", "32768")),
             llama_server=os.environ.get("OLLMLX_LLAMA_SERVER", ""),
+            gguf_engine=os.environ.get("OLLMLX_GGUF_ENGINE", "llama.cpp"),
+            phollama=os.environ.get("OLLMLX_PHOLLAMA", ""),
         )

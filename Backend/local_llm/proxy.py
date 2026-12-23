@@ -8,6 +8,12 @@ the helper) and any other name is refused. `/v1/messages` (Anthropic
 Messages) is translated to a chat completion and the reply is translated
 back, SSE included.
 
+A Phollama server differs in three more ways, and the proxy makes up for
+each: it refuses requests without the stack key, it answers only to the
+model name it reports (not the repository id), and it takes no sampling or
+length defaults of its own — so the model's launch settings are filled into
+the requests that leave them out.
+
 Runs as a thread of the stack controller: no extra process.
 """
 import hmac
@@ -444,6 +450,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                   path: str | None = None):
         conn = HTTPConnection(HOST, port, timeout=self.server.upstream_timeout)
         headers = {"Accept-Encoding": "identity"}
+        if key := self.server.upstream_keys.get(port):
+            headers["Authorization"] = f"Bearer {key}"
         for name in FORWARDED_HEADERS:
             if self.headers.get(name):
                 headers[name] = self.headers[name]
@@ -494,10 +502,16 @@ class ProxyHandler(BaseHTTPRequestHandler):
         route = self.server.routes.get(model) if isinstance(model, str) else None
         if isinstance(payload, dict) and route is None:
             return self._unknown_model(model, t0)
-        if route and model != route[1]:
-            # an alias: the model server knows the repository, not the alias
-            payload["model"] = route[1]
-            raw = json.dumps(payload).encode()
+        if route and isinstance(payload, dict):
+            # an alias: the model server knows the model it loaded, not the
+            # alias. A server that takes no defaults of its own gets the
+            # launch settings for everything the request leaves out.
+            defaults = self.server.chat_defaults.get(route[0]) or {}
+            fill = {name: value for name, value in defaults.items()
+                    if payload.get(name) is None}
+            if fill or model != route[1]:
+                payload = {**fill, **payload, "model": route[1]}
+                raw = json.dumps(payload).encode()
         if self.path.split("?", 1)[0] == MESSAGES_PATH and route:
             return self._messages(raw, model, route, t0)
         self._relay(raw, model, route, t0)
@@ -647,7 +661,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                                      "request body must be a JSON object"))
             return self._access(t0, 400, requested, 0, size)
         port = route[0]
-        chat = json.dumps(anthropic_to_chat(body, route[1])).encode()
+        request = anthropic_to_chat(body, route[1])
+        for name, value in (self.server.chat_defaults.get(port) or {}).items():
+            request.setdefault(name, value)
+        chat = json.dumps(request).encode()
         try:
             conn, resp = self._upstream(port, "POST", chat, CHAT_COMPLETIONS_PATH)
         except (OSError, HTTPException):
@@ -719,5 +736,10 @@ class ProxyServer(ThreadingHTTPServer):
         self.main_port = routes[LOCAL_ALIAS][0] if LOCAL_ALIAS in routes else 0
         self.images_port = images_port
         self.api_key, self.upstream_timeout = api_key, upstream_timeout
+        # model port -> the key its server demands (Authorization: Bearer)
+        self.upstream_keys: dict[int, str] = {}
+        # model port -> launch settings for the requests that leave them
+        # out, for a server that takes no defaults of its own (Phollama)
+        self.chat_defaults: dict[int, dict] = {}
         self.started = int(time.time())
         self.access = access

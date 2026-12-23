@@ -21,9 +21,13 @@ What MLX Stack runs on and talks to. Everything here is stated by the repository
 |---|---|---|---|
 | mlx-lm | MLX language models | `mlx-lm>=0.25` (`Backend/pyproject.toml`) | installed into `~/.mlx-stack/mlx-stack-venv` |
 | llama.cpp | GGUF models | pinned build `b13032` (`Backend/local_llm/llamacpp.py`), SHA-256 verified, cached per build under `~/.mlx-stack/llama.cpp/` | managed download |
+| Phollama | GGUF models, chosen per model (`OLLMLX_GGUF_ENGINE=phollama`) | pinned release `v0.13.0` (`Backend/local_llm/phollama.py`), SHA-256 verified, cached per version under `~/.mlx-stack/phollama/`; offered on macOS 27 or later, the binary's minimum | managed download |
 | MFLUX | image models | `mflux==0.24.0` with every dependency pinned (`Backend/runtimes/mflux/pyproject.toml`, `uv.lock`) | own venv at `~/.mlx-stack/runtimes/mflux/`, installed on demand (~210 MB) |
 
-- A custom, already installed `llama-server` can be used via `OLLMLX_LLAMA_SERVER`.
+- A custom, already installed `llama-server` can be used via `OLLMLX_LLAMA_SERVER`;
+  a self-built Phollama via `OLLMLX_PHOLLAMA`, the only way to run it below macOS 27.
+- Phollama starts with its web UI and its web, file, shell and MCP tools switched
+  off, requires the local key, and cannot serve LoRA aliases (they stay on llama.cpp).
 - The helper model default is `mlx-community/Qwen3-0.6B-4bit`
   (`Backend/local_llm/config.py`), overridable with `OLLMLX_SMALL_MODEL`.
 
@@ -51,8 +55,9 @@ MLX Stack never edits MCP client files itself.
 
 - **MLX** — Hugging Face repositories with `.safetensors` weights (e.g.
   mlx-community), served through `mlx_lm.server`.
-- **GGUF** — served through the managed llama.cpp build; tokenizer support is
-  bounded by that build (qwen4-family tokenizers need b13032, v0.2.1).
+- **GGUF** — served through the managed llama.cpp build, or through Phollama when
+  the model's launch settings say so; tokenizer support is bounded by that build
+  (qwen4-family tokenizers need b13032, v0.2.1).
 - **Image checkpoints** — MFLUX layouts: FLUX.2, FLUX 3, Z-Image, Qwen-Image,
   Krea 2, FLUX.1 and SeedVR2 families, plus community checkpoints and
   `mflux-save` outputs registered in the app. Registration requires an MFLUX

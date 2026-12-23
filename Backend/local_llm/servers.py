@@ -1,10 +1,10 @@
 """Lifecycle of the model servers and the client proxy: start, readiness
 wait, warmup, stop, and the watchdog that restarts a crashed model server.
 
-The model servers (mlx_lm.server or llama-server on :19797, the helper on
-:8081) are foreground children of the stack controller and the client proxy
-(:4000) is a thread of it — no daemons: stopping the controller (SIGTERM,
-SIGHUP or Ctrl-C) kills everything at once (see cli.run_serve)."""
+The model servers (mlx_lm.server, llama-server or Phollama on :19797, the
+helper on :8081) are foreground children of the stack controller and the
+client proxy (:4000) is a thread of it — no daemons: stopping the controller
+(SIGTERM, SIGHUP or Ctrl-C) kills everything at once (see cli.run_serve)."""
 import hashlib
 import json
 import os
@@ -29,6 +29,7 @@ _LOGS = logs_dir()   # ~/.mlx-stack/logs survives a reboot; /tmp does not
 MLX_LOG = str(_LOGS / "mlx-server.log")
 MLX_SMALL_LOG = str(_LOGS / "mlx-small.log")
 LLAMA_LOG = str(_LOGS / "llama-server.log")
+PHOLLAMA_LOG = str(_LOGS / "phollama.log")
 PROXY_LOG = str(_LOGS / "proxy.log")
 WATCHDOG_LOG = str(_LOGS / "mlx-watchdog.log")
 
@@ -38,9 +39,14 @@ PROBE_INTERVAL = 45.0
 LOOP_WINDOW = 600.0
 LOOP_MAX = 3
 BACKOFF = 600.0
+# How the watchdog's log names each backend's main server
+SERVER_NAMES = {"mlx": "mlx", "llama": "llama-server", "phollama": "Phollama"}
 
 # Model servers this controller started, oldest first; stop_children() ends them.
 children: list[subprocess.Popen] = []
+# The stack's client proxy once start_proxy has bound it; attach_phollama
+# teaches it what a Phollama server needs. None while no stack runs here.
+_proxy: proxy.ProxyServer | None = None
 
 
 class StartupFailed(SystemExit):
@@ -82,7 +88,8 @@ def stale_server_pattern(port: int) -> str:
     """pkill pattern of a server of this stack listening on `port`. The
     port is part of the pattern on purpose: a model server the user runs
     for something else, on another port, must survive."""
-    return rf"(local_llm\.mlxwrap|mlx_lm\.server|llama-server).*--port {port}( |$)"
+    return (rf"(local_llm\.mlxwrap|mlx_lm\.server|llama-server|[Pp]hollama serve)"
+            rf".*--port {port}( |$)")
 
 
 def stop_stale(cfg) -> bool:
@@ -126,7 +133,8 @@ def stop_external(cfg, model=None) -> int:
             if "local_llm" in joined and "serve" in cmd:
                 serves.append((proc, cmd))
             elif ("local_llm.mlxwrap" in joined or "llama-server" in joined
-                  or "mlx_lm.server" in joined) and worker_port(cmd) in ports:
+                  or "mlx_lm.server" in joined
+                  or "phollama serve" in joined.lower()) and worker_port(cmd) in ports:
                 workers.append(proc)
     except psutil.Error:
         pass
@@ -200,16 +208,21 @@ def _note(msg: str) -> None:
     log.warning("watchdog: %s", msg)
 
 
-def _probe_generation(port: int, model: str, timeout: float = 30.0) -> str:
+def _probe_generation(port: int, model: str, timeout: float = 30.0,
+                      key: str = "") -> str:
     """'ok' | 'bad' | 'busy' — health is a real 1-token completion, not
     /v1/models (that one stays 200 in the zombie state). 'busy' = no
-    answer in time: mid-prefill of a huge prompt, not proof of anything."""
+    answer in time: mid-prefill of a huge prompt, not proof of anything.
+    `key` goes to a server that refuses requests without it."""
+    headers = {"content-type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
     req = urllib.request.Request(
         f"http://{HOST}:{port}/v1/chat/completions",
         data=json.dumps({"model": model, "max_tokens": 1, "stream": False,
                          "messages": [{"role": "user", "content": "ping"}]}
                         ).encode(),
-        headers={"content-type": "application/json"}, method="POST")
+        headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             r.read()
@@ -222,7 +235,7 @@ def _probe_generation(port: int, model: str, timeout: float = 30.0) -> str:
 
 def supervise(cfg, model: str, state: dict, max_input: int | None = None) -> None:
     """Start the watchdog thread. `state` = {"big": Popen, "small": Popen|None,
-    "backend": "mlx"|"llama", ...}; on a dead process or 2 consecutive bad
+    "backend": "mlx"|"llama"|"phollama", ...}; on a dead process or 2 consecutive bad
     probes it restarts the model server(s) in place — the client proxy and
     the client configs keep pointing at the same ports, so clients just see a
     pause.
@@ -236,20 +249,17 @@ def supervise(cfg, model: str, state: dict, max_input: int | None = None) -> Non
     restarts: list[float] = []
 
     def restart(reason: str) -> None:
-        llama = state["backend"] == "llama"
+        mlx = state["backend"] == "mlx"
         _stop(state["big"])
-        if not llama and state["small"] is not None:
+        if mlx and state["small"] is not None:
             # both load onto the same Metal device: the helper goes down with
             # the big model and comes back with it
             _stop(state["small"])
         try:
-            state["big"] = (start_llama(cfg, state["gguf_path"], model,
-                                        max_input, state.get("lora_path"))
-                            if llama
-                            else start_mlx(cfg, model, max_input))
-            if not llama and state["small"] is not None:
+            state["big"] = start_big(cfg, model, state, max_input)
+            if mlx and state["small"] is not None:
                 state["small"] = start_mlx_small(cfg)
-            _note(f"{'llama-server' if llama else 'mlx'} restarted"
+            _note(f"{SERVER_NAMES[state['backend']]} restarted"
                   f" ({reason}) — stack healthy again")
         except (SystemExit, OSError) as exc:
             _note(f"restart failed ({reason}): {getattr(exc, 'reason', exc)}")
@@ -266,7 +276,8 @@ def supervise(cfg, model: str, state: dict, max_input: int | None = None) -> Non
             big = state.get("big")
             dead = big is None or big.poll() is not None
             if not dead:
-                if _probe_generation(cfg.mlx_port, model) != "bad":
+                if _probe_generation(cfg.mlx_port, state.get("served") or model,
+                                     key=state.get("key", "")) != "bad":
                     bad = 0
                     continue
                 bad += 1
@@ -312,6 +323,7 @@ def start_proxy(cfg, model: str, small_ok: bool) -> None:
     requests and bridges Anthropic /v1/messages. Started before the model
     servers, so the port answers while they load and clients see a 503
     instead of a refused connection."""
+    global _proxy
     ui.info(f"Starting client proxy on :{cfg.proxy_port}")
     access_log = _open_log(PROXY_LOG)
     lock = threading.Lock()
@@ -348,6 +360,7 @@ def start_proxy(cfg, model: str, small_ok: bool) -> None:
                 " stack is still running") from None
     threading.Thread(target=server.serve_forever, name="client-proxy",
                      daemon=True).start()
+    _proxy = server
     log.info("client proxy: up (openai+anthropic on %s:%d, helper=%s)",
              HOST, cfg.proxy_port, small_ok)
 
@@ -570,6 +583,66 @@ def start_llama(cfg, gguf_path: str, alias: str,
                   cfg.load_timeout, "llama-server")
 
 
+# Launch settings a Phollama server cannot be given as defaults (it takes no
+# sampling or length flags): the proxy fills them into requests that omit them
+_LAUNCH_DEFAULTS = ("temperature", "top_p", "top_k", "min_p", "max_tokens")
+
+
+def attach_phollama(cfg, served: str) -> None:
+    """Tell the client proxy how to reach the Phollama server on the mlx
+    port: with the stack key (the server refuses requests without it),
+    under the name the server reports instead of the repository id, and
+    with the launch settings for requests that leave them out. Idempotent —
+    the watchdog's restarts come through here too."""
+    if _proxy is None:
+        return
+    port = cfg.mlx_port
+    _proxy.upstream_keys[port] = cfg.api_key
+    _proxy.chat_defaults[port] = {name: getattr(cfg, name)
+                                  for name in _LAUNCH_DEFAULTS}
+    for name, (route_port, _served) in list(_proxy.routes.items()):
+        if route_port == port:
+            _proxy.routes[name] = (port, served)
+
+
+def start_phollama(cfg, gguf_path: str, max_input: int | None = None):
+    """Phollama in the mlx slot: GGUF weights on cfg.mlx_port behind the
+    OpenAI API. Unlike llama-server it listens only once the model is
+    loaded (/health answers then), refuses requests without --api-key and
+    names the model after the GGUF's own general.name; the proxy is told
+    both once the server is up. Returns the process and that name."""
+    from . import phollama
+    binary = phollama.ensure_binary(cfg.phollama)
+    ui.info(f"Starting Phollama on :{cfg.mlx_port}")
+    flags = [gguf_path, "--host", HOST, "--port", str(cfg.mlx_port),
+             "--api-key", cfg.api_key,
+             # one slot with the whole context: the KV cap and the refusal
+             # ceiling, the job -c does for llama-server
+             "--parallel", "1", "--ctx-size", str(max_input or 0),
+             # The app is the interface, and the stack's agents bring their
+             # own tools: the server's web, workspace, shell and MCP tools
+             # would let a chat request search the web, touch files in this
+             # working directory and run commands
+             "--no-ui", "--no-web-tools", "--no-local-tools", "--no-shell-tool",
+             "--no-mcp",
+             # its caches would land in ~/.phollama; nothing of this stack
+             # lives there
+             "--no-persist-kv", "--no-gguf-cache"]
+    if cfg.kv_bits == 8:
+        flags += ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    elif cfg.kv_bits:
+        ui.warn(f"MLX_KV_BITS={cfg.kv_bits}: only 8-bit KV cache quantization"
+                " is set up — running without KV quantization")
+    proc = _start([binary, "serve", *flags], None, PHOLLAMA_LOG,
+                  f"http://{HOST}:{cfg.mlx_port}/health", cfg.load_timeout,
+                  "Phollama")
+    served = phollama.served_model(cfg.mlx_port, cfg.api_key)
+    if not served:
+        raise StartupFailed("Phollama is up but lists no model on /v1/models")
+    attach_phollama(cfg, served)
+    return proc, served
+
+
 def start_mlx_small(cfg):
     """The tiny helper model on its own port: cheap classification/title
     calls (Claude Code's background requests have a short fixed timeout and
@@ -589,6 +662,21 @@ def start_mlx_small(cfg):
                    "--max-tokens", "4096", *flags],
                   _model_env(cfg), MLX_SMALL_LOG, _mlx_url(cfg.mlx_small_port),
                   120, "helper model")
+
+
+def start_big(cfg, model: str, state: dict, max_input: int | None = None):
+    """The main model server for the backend `state` names (cli._boot
+    builds the state, the watchdog restarts from it). A Phollama server
+    leaves in `state` what the watchdog's probe needs: the name it answers
+    to and the key it demands."""
+    if state["backend"] == "phollama":
+        proc, served = start_phollama(cfg, state["gguf_path"], max_input)
+        state.update(served=served, key=cfg.api_key)
+        return proc
+    if state["backend"] == "llama":
+        return start_llama(cfg, state["gguf_path"], model, max_input,
+                           state.get("lora_path"))
+    return start_mlx(cfg, model, max_input)
 
 
 def warmup(cfg) -> None:
@@ -616,8 +704,8 @@ def warmup(cfg) -> None:
         ui.warn("if it repeats: memory pressure can kill the generation "
                 "thread (Metal OOM -> 404s until restart) — free RAM/swap, "
                 "`local-llm stop`, retry; the previous run's log is "
-                f"{MLX_LOG}.1 / {LLAMA_LOG}.1")
-        for path in (MLX_LOG, LLAMA_LOG, PROXY_LOG):
+                f"{MLX_LOG}.1 / {LLAMA_LOG}.1 / {PHOLLAMA_LOG}.1")
+        for path in (MLX_LOG, LLAMA_LOG, PHOLLAMA_LOG, PROXY_LOG):
             lines = monitor.tail_lines(path, 15)
             if lines:
                 print(f"--- last lines of {path} ---")

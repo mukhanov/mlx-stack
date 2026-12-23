@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Phollama as an optional engine for GGUF models, chosen per model under **Engine** in
+  the launch parameters (`OLLMLX_GGUF_ENGINE=phollama` from a terminal). Its release
+  (`v0.13.0`) is pinned and SHA-256 verified like llama.cpp's and cached under
+  `~/.mlx-stack/phollama`; it is offered on macOS 27 or later, the binary's minimum, or
+  through a self-built binary named with `OLLMLX_PHOLLAMA`. The server starts with its
+  web UI and its web, file, shell and MCP tools switched off, requires the local key, and
+  — it takes no sampling or length defaults — gets the model's launch settings for every
+  request that leaves them out. The Monitor reads its telemetry (request in flight, time
+  to first token, uncached tokens, request count); a Phollama load shows an animated bar
+  because the server reports no progress. LoRA aliases stay on llama.cpp.
+
 ## v0.2.2 — 2026-12-08
 
 ### Fixed

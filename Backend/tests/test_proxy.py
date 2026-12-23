@@ -1,6 +1,7 @@
 import json
 import socket
 import threading
+import time
 import unittest
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -276,7 +277,8 @@ class _FakeModel(BaseHTTPRequestHandler):
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        self.server.requests.append({"path": self.path, "raw": raw})
+        self.server.requests.append({"path": self.path, "raw": raw,
+                                     "auth": self.headers.get("Authorization")})
         body = json.loads(raw)
         if body.get("model") != self.server.model:
             return self._json(404, {"error": "Cannot find an appropriate cached snapshot"
@@ -418,6 +420,61 @@ class ProxyServerTests(unittest.TestCase):
                                  key=None, headers={"x-api-key": KEY})
         self.assertEqual(status, 200)
         self.assertEqual(self.call("GET", "/health/liveliness", key=None)[0], 200)
+
+    def test_a_phollama_server_gets_the_key_its_model_name_and_the_launch_defaults(self):
+        # Phollama refuses requests without a key, answers only to the name it
+        # reports (attach_phollama rewrites the routes to it), and takes no
+        # sampling or length defaults of its own
+        port = self.main.server_address[1]
+        served = "Transformers Release"
+        self.proxy.upstream_keys[port] = "server-key"
+        self.proxy.chat_defaults[port] = {"temperature": 0.0, "top_k": 0, "max_tokens": 32768}
+        for name in (MAIN, "local"):
+            self.proxy.routes[name] = (port, served)
+        self.main.model = served
+        logged = len(self.lines)
+
+        def restore():
+            self.proxy.upstream_keys.clear()
+            self.proxy.chat_defaults.clear()
+            for name in (MAIN, "local"):
+                self.proxy.routes[name] = (port, MAIN)
+            self.main.model = MAIN
+        self.addCleanup(restore)
+
+        bare = {"model": "local", "messages": [{"role": "user", "content": "hi"}]}
+        status, _, _ = self.call("POST", "/v1/chat/completions", bare)
+        self.assertEqual(status, 200)
+        sent = self.main.requests[-1]
+        self.assertEqual(sent["auth"], "Bearer server-key")
+        self.assertEqual(json.loads(sent["raw"]),
+                         {**bare, "model": served, "temperature": 0.0, "top_k": 0,
+                          "max_tokens": 32768})
+        asked = {"model": MAIN, "max_tokens": 8, "temperature": 0.7,
+                 "messages": [{"role": "user", "content": "hi"}]}
+        status, _, _ = self.call("POST", "/v1/chat/completions", asked)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(self.main.requests[-1]["raw"]),
+                         {**asked, "model": served, "top_k": 0})   # the client's values win
+        # Anthropic clients are served the same way
+        body = {"model": "local", "max_tokens": 32,
+                "messages": [{"role": "user", "content": "hi"}]}
+        status, _, _ = self.call("POST", "/v1/messages", body, headers=ANTHROPIC)
+        self.assertEqual(status, 200)
+        sent = self.main.requests[-1]
+        self.assertEqual(sent["auth"], "Bearer server-key")
+        chat = json.loads(sent["raw"])
+        self.assertEqual((chat["model"], chat["temperature"], chat["top_k"], chat["max_tokens"]),
+                         (served, 0.0, 0, 32))
+        # the helper's server is asked exactly as before
+        status, _, _ = self.call("POST", "/v1/chat/completions", self.chat("hi", "small"))
+        self.assertIsNone(self.small.requests[-1]["auth"])
+        self.assertNotIn("temperature", json.loads(self.small.requests[-1]["raw"]))
+        # a handler logs its line right after it has answered — a moment after
+        # the client is done; leave none of that for the next test to trip over
+        deadline = time.monotonic() + 5
+        while len(self.lines) < logged + 4 and time.monotonic() < deadline:
+            time.sleep(0.005)
 
     def test_anthropic_messages_become_chat_completions_and_come_back_as_a_message(self):
         body = {"model": "small", "max_tokens": 32, "system": "Be brief.",

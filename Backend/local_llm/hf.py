@@ -611,6 +611,16 @@ def model_dir(hf_hub: Path, repo: str) -> Path:
     return hf_hub / ("models--" + repo.replace("/", "--"))
 
 
+def repo_of(path: str | Path) -> str | None:
+    """The repository a file inside the HF cache belongs to — the inverse
+    of model_dir(); None for a path outside that layout."""
+    for parent in Path(path).parents:
+        if parent.name.startswith("models--"):
+            parts = parent.name[len("models--"):].split("--", 1)
+            return "/".join(parts) if len(parts) == 2 else None
+    return None
+
+
 def is_cached(hf_hub: Path, repo: str) -> bool:
     """Is the model fully on disk: safetensors present and every link alive
     (in a partial download some shard targets are missing — needs a

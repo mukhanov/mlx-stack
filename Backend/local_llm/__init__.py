@@ -12,7 +12,8 @@ Modules:
                  (spawned as its own process: `python -m local_llm.mlxwrap`)
   proxy        — client proxy (:4000): OpenAI pass-through + Anthropic bridge
   widget       — the app's local API (:19798): snapshot, catalog, load/stop
-  hf, llamacpp — Hugging Face downloads and cache; the llama-server for GGUF
+  hf, llamacpp — Hugging Face downloads and cache; the managed llama-server for GGUF
+  phollama     — the managed Phollama binary, the other server for GGUF
   model_catalog, llmfit, models — the catalog and its hardware-fit scoring
   clients      — pi / omp / opencode / Claude Code config writer
   monitor      — telemetry readers for the app's Monitor
