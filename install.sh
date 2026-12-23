@@ -18,10 +18,8 @@
 #   … | sh -s -- --dest <dir>  install into this folder instead of /Applications
 set -euo pipefail
 
-VERSION=0.3.0                          # the latest release
 REPO=mukhanov/mlx-stack
 APP="MLX Stack.app"
-ARCHIVE="MLXStack-v$VERSION.zip"
 DEST=/Applications
 MODEL=
 SETUP=1
@@ -31,6 +29,11 @@ trap 'rm -rf "$tmp"' EXIT
 
 say() { printf '  %s\n' "$*"; }
 die() { printf '\nMLX Stack: %s\n' "$*" >&2; exit 1; }
+
+# GitHub's download hosts now and then stall instead of refusing: give a
+# stalled transfer up, and let curl try again.
+fetch() { curl -fsSL --retry 3 --connect-timeout 20 --max-time 900 \
+    --speed-limit 1024 --speed-time 30 -o "$1" "$2"; }
 
 usage() {
   cat <<'EOF'
@@ -93,13 +96,18 @@ quit_running() {
   done
 }
 
+# The script ships with a release and the one-liner fetches it from the latest
+# one: that release is the version to put on this Mac.
+latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' --retry 3 --connect-timeout 20 \
+    --max-time 60 --speed-limit 1024 --speed-time 30 \
+    "https://github.com/$REPO/releases/latest") \
+  || die "could not ask GitHub for the latest release of $REPO"
+VERSION=${latest##*/}; VERSION=${VERSION#v}
+[[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "could not read a release from $latest"
+ARCHIVE="MLXStack-v$VERSION.zip"
+
 say "Installing MLX Stack $VERSION"
 installed=
-
-# GitHub's download hosts now and then stall instead of refusing: give a
-# stalled transfer up, and let curl try again.
-fetch() { curl -fsSL --retry 3 --connect-timeout 20 --max-time 900 \
-    --speed-limit 1024 --speed-time 30 -o "$1" "$2"; }
 
 install_from_zip() {
   local base="https://github.com/$REPO/releases/download/v$VERSION"
@@ -130,10 +138,13 @@ if [ "$DEST" != /Applications ]; then
 elif ! command -v brew >/dev/null 2>&1; then
   say "Homebrew is not installed — using the release zip."
 else
-  [ "$(installed_version)" = "$VERSION" ] || quit_running
+  # An older copy gets the new release, not an "already installed".
+  verb=install
+  [ -n "$(installed_version)" ] && [ "$(installed_version)" != "$VERSION" ] && verb=upgrade
+  [ "$verb" = install ] || quit_running
   # The cask removes the quarantine itself, after Homebrew's own checksum check.
   if brew tap "$REPO" >"$tmp/brew.log" 2>&1 && brew trust "$REPO" >>"$tmp/brew.log" 2>&1 \
-     && brew install --cask "$REPO/mlx-stack" >>"$tmp/brew.log" 2>&1; then
+     && brew "$verb" --cask "$REPO/mlx-stack" >>"$tmp/brew.log" 2>&1; then
     installed=brew
   else
     say "Homebrew could not install it — using the release zip instead."
