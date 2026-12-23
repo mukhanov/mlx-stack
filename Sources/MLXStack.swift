@@ -522,6 +522,18 @@ struct Snapshot: Decodable {
         let fraction: Double?
     }
 
+    /// The first run of a fresh install: the app fetching, or having just
+    /// loaded, the model it recommends for this Mac.
+    struct FirstRun: Decodable {
+        let phase: String         // choosing, downloading, loading, cancelled, failed, downloaded
+        let model: String?
+        let reason: String?
+        let bytes: Int64
+        let total: Int64
+        let rate: Double
+        let paused: Bool
+    }
+
     /// Image generation (MFLUX): the runtime, the worker and its loaded
     /// model, the running job and the queue — kept apart from the token
     /// metrics of the text models.
@@ -597,6 +609,7 @@ struct Snapshot: Decodable {
     let configBackup: ConfigBackup?
     let logs: [LogLine]
     let images: Images?
+    let firstRun: FirstRun?
 }
 
 // MARK: - local histories (240 samples, four minutes at one per second)
@@ -783,6 +796,8 @@ final class PanelModel: ObservableObject {
     @Published private(set) var loadError: Snapshot.LaunchError?
     /// The load under way, whoever started it; nil once the stack serves.
     @Published private(set) var launch: LaunchProgress?
+    /// The first run of a fresh install while it has something to show.
+    @Published private(set) var firstRun: Snapshot.FirstRun?
     @Published var actionError: String?
     @Published var copiedCommand: String?
     @Published private(set) var latestConfigBackup: Snapshot.ConfigBackup?
@@ -1074,6 +1089,7 @@ final class PanelModel: ObservableObject {
         lastUptime = snap.uptimeSeconds
         availableModels = snap.availableModels
         canSwitch = snap.canSwitch
+        firstRun = snap.firstRun
         latestConfigBackup = snap.configBackup
         mainRunning = snap.ports.main.up
         let mainStep = stepTok(&tokMain, snap.main, &ringTok)

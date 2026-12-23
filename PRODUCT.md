@@ -33,6 +33,11 @@ APIs on localhost, with a model manager and a live monitor. Success: an agent co
 request against a model the user chose and loaded through the app, with no manual server
 management, and the user can tell from the menu bar what the Mac is doing.
 
+On a fresh install the first run makes the choice itself: the checkpoint recommended for the
+Mac's memory is downloaded, loaded and wired into the agents, so the one-command install needs
+no second step. Its one decision lives in `~/.mlx-stack/setup.json`; an install that already
+has models, or a stack started from a terminal, is left alone.
+
 ## Positioning
 
 - RAM-budgeted launches with a live memory forecast (weights, prompt cache, context) before
@@ -55,8 +60,10 @@ management, and the user can tell from the menu bar what the Mac is doing.
 - Ports: main model `19797`, helper `8081`, client proxy `4000`, app API `19798`.
 - Files live under `~/.mlx-stack` (logs, configs, images, runtimes); llama.cpp under
   `~/.mlx-stack/llama.cpp`, Phollama under `~/.mlx-stack/phollama`.
-- Distribution: Homebrew cask via `brew tap mukhanov/mlx-stack`, `brew trust`, plus a release
-  zip. The app is ad-hoc signed; the README says what Gatekeeper does with that.
+- Distribution: `install.sh` (`curl … | sh`) is the one-command entry — the Homebrew cask via
+  `brew tap mukhanov/mlx-stack` and `brew trust` when Homebrew is installed, else the release
+  zip with its SHA-256 checked — and it opens the app and leaves the rest to the first launch.
+  The app is ad-hoc signed; the README says what Gatekeeper does with that.
 - Package and launcher names `local_llm` / `local-llm` are load-bearing for spawning and
   install; prose names the backend as this repository's own code and keeps the tap as the
   distribution channel only.

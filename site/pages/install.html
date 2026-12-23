@@ -1,13 +1,18 @@
 ---
 title: Install MLX Stack
-description: Requirements, the Homebrew cask, zip download with SHA-256 verification, and the Gatekeeper step for the ad-hoc signed app bundle.
+description: Requirements, the one-command installer, the Homebrew cask, zip download with SHA-256 verification, and the Gatekeeper step for the ad-hoc signed app bundle.
 nav: Install
 order: 20
 ---
 <h1>Install MLX Stack</h1>
-<p class="lede">Requirements: macOS 14 or later on Apple Silicon, and a Homebrew version with the <code>brew trust</code> command.</p>
+<p class="lede">Requirements: macOS 14 or later on Apple Silicon.</p>
+
+<h2>One command</h2>
+<pre><code>curl -fsSL https://github.com/mukhanov/mlx-stack/releases/latest/download/install.sh | sh</code></pre>
+<p>Puts <code>MLX Stack.app</code> in <code>/Applications</code> — through Homebrew when that is installed, otherwise from the release zip with its SHA-256 checked — and opens it. The first launch sets the Mac up by itself: the model recommended for its memory is downloaded and loaded, and the coding agents are pointed at it. <code>sh -s -- &lt;org/model&gt;</code> names the model, <code>--no-setup</code> installs only, <code>--no-open</code> leaves the app closed and <code>--dest &lt;dir&gt;</code> chooses the folder.</p>
 
 <h2>Homebrew</h2>
+<p>With a Homebrew version that has the <code>brew trust</code> command:</p>
 <pre><code>brew tap mukhanov/mlx-stack
 brew trust mukhanov/mlx-stack
 brew install --cask mlx-stack
@@ -28,6 +33,7 @@ open -a "MLX Stack"</code></pre>
 
 <h2>First launch</h2>
 <ul>
+  <li><strong>The app sets the Mac up by itself.</strong> When no model has been downloaded yet, it downloads the checkpoint recommended for this Mac's memory — the first one that also fits the free disk — loads it and backs up and updates the coding agents' configurations. The Models screen shows the download; Tools lists the configurations and rolls them back. The decision is written to <code>~/.mlx-stack/setup.json</code> once and never made again.</li>
   <li>The app creates <code>~/.mlx-stack/mlx-stack-venv</code>, obtains Python 3.12 if needed and installs the backend's dependencies. A fresh setup needs internet access; catalog refreshes, model downloads and managed backend downloads need it later too.</li>
   <li>An existing <code>~/.ollmlx</code> is migrated to <code>~/.mlx-stack</code> and kept as a compatibility symlink.</li>
   <li>The backend declares four direct Python dependencies: <code>mlx-lm</code>, <code>huggingface-hub</code>, <code>psutil</code> and <code>pillow</code>.</li>

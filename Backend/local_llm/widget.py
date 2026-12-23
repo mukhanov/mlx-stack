@@ -22,6 +22,7 @@ import psutil
 
 from . import applog, clients, hf, images_api, models, monitor, phollama, proxy, servers
 from .config import LOCAL_ALIAS, SETTING_ENV, Config, launch_settings_from, set_favorite, write_json
+from .first_run import FirstRun
 from .imaging import ImageService
 from .model_catalog import ModelCatalog
 from .net import HOST, from_web_page, loopback_host
@@ -299,6 +300,7 @@ class StackController:
         self.state_path = cfg.home / "controller.json"
         self.request_tracker = RequestTracker()
         self.downloads = None
+        self.first_run = None       # run_api: the setup of a fresh install
         self.lock = threading.Lock()
         self.before_start = None    # run_api: free the proxy port for the stack
         # a failure from before this app session ran is history
@@ -954,6 +956,8 @@ def snapshot(cfg, controller, images: ImageService | None = None) -> dict:
         "config_home": str(cfg.home),
         "available_models": controller.models,
         "can_switch": controller.can_switch,
+        "first_run": (controller.first_run.state()
+                      if controller.first_run else None),
         "ports": {
             "main": {"label": backend, "port": cfg.mlx_port, "up": main_up},
             "small": ({"label": "small", "port": cfg.mlx_small_port,
@@ -1208,6 +1212,11 @@ def run_api(cfg) -> int:
     controller.before_start = standalone.release
     server = _make_server(cfg, controller, downloads, images, standalone)
     standalone.reconcile()
+    # a fresh install sets itself up: the recommended model, loaded and
+    # wired into the coding agents, without a trip through the catalog
+    controller.first_run = FirstRun(cfg, controller)
+    threading.Thread(target=controller.first_run.run, name="first-run",
+                     daemon=True).start()
     parent = os.getppid()
 
     def watch_parent():
