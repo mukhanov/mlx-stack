@@ -13,11 +13,15 @@ MLX = ("/venv/bin/python -m local_llm.mlxwrap --model org/model --host 127.0.0.1
 RAW_MLX = "/venv/bin/python -m mlx_lm.server --model org/model --port 19797"
 LLAMA = ("/Users/x/.mlx-stack/llama.cpp/llama-b1/llama-server -m m.gguf"
          " --host 127.0.0.1 --port 19797 -ngl 999")
+PHOLLAMA = ("/Users/x/.mlx-stack/phollama/v0.13.0/Phollama serve /hub/m.gguf"
+            " --host 127.0.0.1 --port 19797 --api-key sk-local-llm")
 OTHERS = [
     "/venv/bin/python -m local_llm.mlxwrap --model org/model --port 197970",
     "/venv/bin/python -m local_llm.mlxwrap --model mlx-community/small --port 8081",
     "/venv/bin/python -m mlx_lm.server --model org/model --port 11434",
     "/opt/homebrew/bin/llama-server -m other.gguf --port 8080",
+    "/opt/homebrew/bin/Phollama serve",
+    "/opt/homebrew/bin/Phollama serve /m.gguf --port 11435",
     "/venv/bin/python -m local_llm serve org/model",
     "/venv/bin/python -m local_llm.widget",
 ]
@@ -28,7 +32,7 @@ class StaleServerTests(unittest.TestCase):
         return re.search(servers.stale_server_pattern(port), cmdline) is not None
 
     def test_the_pattern_names_the_stacks_servers_on_one_port_and_nothing_else(self):
-        for ours in (MLX, RAW_MLX, LLAMA):
+        for ours in (MLX, RAW_MLX, LLAMA, PHOLLAMA):
             with self.subTest(ours=ours):
                 self.assertTrue(self.matches(19797, ours))
                 self.assertFalse(self.matches(19798, ours))
@@ -106,12 +110,13 @@ class ExternalStopTests(unittest.TestCase):
         small = fake(MLX.replace("19797", "8081"), 102)
         other_port = fake(MLX.replace("19797", "9999"), 103)
         unrelated = fake("/usr/bin/python -m http.server", 104)
+        phollama = fake(PHOLLAMA, 105)
         with patch.object(servers.psutil, "process_iter",
-                          return_value=[serve, worker, small, other_port, unrelated]), \
+                          return_value=[serve, worker, small, other_port, unrelated, phollama]), \
                 patch.object(servers.time, "sleep", lambda *_: None):
             count = servers.stop_external(cfg)
-        self.assertEqual(count, 3)
-        self.assertEqual(terminated, [100, 101, 102])   # the serve parent first
+        self.assertEqual(count, 4)
+        self.assertEqual(terminated, [100, 101, 102, 105])   # the serve parent first
         self.assertNotIn(103, terminated)               # another port survives
         self.assertNotIn(104, terminated)
 

@@ -216,9 +216,9 @@ class BootStagesTests(unittest.TestCase):
         class Recorder(cli.LaunchProgress):
             heard = []
 
-            def stage(self, name):
+            def stage(self, name, **fields):
                 Recorder.heard.append(name)
-                super().stage(name)
+                super().stage(name, **fields)
 
         nothing = lambda *_, **__: None
         stubs = [

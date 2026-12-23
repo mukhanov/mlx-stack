@@ -275,6 +275,13 @@ class ConfigHomeTests(unittest.TestCase):
         self.assertEqual(cfg.model_environment("org/model")["MLX_MAX_CTX"], "4096")
         self.assertEqual(cfg.model_environment("org/other")["MLX_MAX_CTX"],
                          str(cfg.max_ctx))
+        # The GGUF engine is a launch setting like the others
+        cfg.save_model_settings("org/model", {**saved, "gguf_engine": "phollama"})
+        self.assertEqual(cfg.model_environment("org/model")["OLLMLX_GGUF_ENGINE"], "phollama")
+        self.assertEqual(cfg.model_environment("org/other")["OLLMLX_GGUF_ENGINE"], "llama.cpp")
+        # a file saved before the setting existed keeps the default
+        (cfg.home / "model-settings.json").write_text(json.dumps({"org/old": {"max_ctx": 8192}}))
+        self.assertEqual(cfg.model_settings("org/old")["gguf_engine"], "llama.cpp")
 
 
 class FavoritesTests(unittest.TestCase):

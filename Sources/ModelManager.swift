@@ -192,11 +192,21 @@ struct LaunchParameters: Decodable {
     var topK = 0
     var minP = 0.0
     var maxTokens = 32768
+    /// The server for GGUF weights: "llama.cpp" or "phollama"
+    var ggufEngine = "llama.cpp"
 }
 
 struct ConfigPreview: Decodable {
     let files: [String]
     let backupRoot: String
+}
+
+/// Whether Phollama, the alternative GGUF engine, may serve a model here.
+/// `reason` says why not when it may not, with the way around it.
+struct EngineOption: Decodable {
+    let available: Bool
+    let reason: String?
+    let version: String
 }
 
 struct LaunchSettings: Decodable {
@@ -212,6 +222,8 @@ struct LaunchSettings: Decodable {
     let weightsBytes: Int64
     let cacheLimitBytes: Int64
     let configPreview: ConfigPreview
+    /// nil for a model without GGUF weights
+    let phollama: EngineOption?
 }
 
 enum CatalogSort: String, CaseIterable, Identifiable {
@@ -266,6 +278,7 @@ final class ModelManagerModel: ObservableObject {
     @Published private(set) var loadingLaunch = false
     @Published private(set) var launchSettingsLoaded = false
     @Published private(set) var launchDefaults = LaunchParameters()
+    @Published private(set) var launchPhollama: EngineOption?
     @Published private(set) var launchKVBytesPerToken: Double?
     @Published private(set) var launchModelContext: Int?
     @Published private(set) var launchAvailableBytes: Int64 = 0
@@ -611,6 +624,7 @@ final class ModelManagerModel: ObservableObject {
             let settings = try decoder.decode(LaunchSettings.self, from: data)
             launchDraft = settings.settings
             launchDefaults = settings.defaults
+            launchPhollama = settings.phollama
             launchKVBytesPerToken = settings.kvBytesPerToken
             launchModelContext = settings.modelCtx
             launchAvailableBytes = settings.budgetAvailableBytes
@@ -639,6 +653,11 @@ final class ModelManagerModel: ObservableObject {
             bits: launchDraft.kvBits))
         launchDraft.maxTokens = max(256, min(launchDraft.maxTokens, effectiveLaunchContext))
         launchDraft.temperature = min(1, launchDraft.temperature)
+        // saved where Phollama could run (another Mac, a binary that is gone):
+        // llama.cpp is the engine that is always there
+        if launchDraft.ggufEngine == "phollama", launchPhollama?.available != true {
+            launchDraft.ggufEngine = "llama.cpp"
+        }
     }
 
     func saveAndLoad(_ item: ModelInfo, panel: PanelModel) async {
@@ -672,6 +691,7 @@ final class ModelManagerModel: ObservableObject {
                 "top_k": launchDraft.topK,
                 "min_p": launchDraft.minP,
                 "max_tokens": min(launchDraft.maxTokens, effectiveLaunchContext),
+                "gguf_engine": launchDraft.ggufEngine,
             ])
             let (data, response) = try await session.data(for: request)
             try Self.requireSuccess(response, data: data)
@@ -1503,6 +1523,36 @@ private struct LaunchParametersView: View {
                 - Double(model.launchDraft.promptCacheBytes)) / 1024 / 1024 / 1024 - kvGB
     }
     private var currentRemainingGB: Double { cacheRemainingGB }
+    /// The server for GGUF weights. Phollama is offered only where the
+    /// backend says it may run; otherwise its reason stands here, with the
+    /// way around it.
+    private var engineBox: some View {
+        GroupBox("Engine") {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Picker("Engine", selection: $model.launchDraft.ggufEngine) {
+                        Text("llama.cpp").tag("llama.cpp")
+                        if model.launchPhollama?.available == true {
+                            Text("Phollama \(model.launchPhollama?.version ?? "")").tag("phollama")
+                        }
+                    }
+                    .labelsHidden()     // the group's title is the label
+                    .accessibilityLabel("Engine")
+                    .accessibilityHint("The server that runs this model's GGUF weights")
+                    LaunchHelpIcon(text: "The server that runs GGUF weights. llama.cpp is the default. Phollama is an alternative with its own chat templates; it reports no loading progress, so the bar animates until the model is ready.")
+                }
+                if let reason = model.launchPhollama?.reason, model.launchPhollama?.available == false {
+                    Text(reason)
+                        .font(.system(size: 11))
+                        .foregroundStyle(C.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 6)
+        }
+    }
+
     private var sheetWidth: CGFloat { min(640, (NSScreen.main?.visibleFrame.width ?? 800) - 60) }
     private var sheetHeight: CGFloat { min(700, (NSScreen.main?.visibleFrame.height ?? 760) - 80) }
     var body: some View {
@@ -1513,6 +1563,9 @@ private struct LaunchParametersView: View {
                     .font(.callout)
                     .foregroundStyle(C.dim)
                     .textSelection(.enabled)
+            if item.gguf || model.launchPhollama != nil {
+                engineBox
+            }
             GroupBox("Memory") {
                 VStack(spacing: 10) {
                     HStack(spacing: 10) {

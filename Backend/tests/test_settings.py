@@ -13,7 +13,7 @@ GB = 1024**3
 VALID = {"max_ctx": 110_000, "prompt_cache_bytes": 16 * GB, "kv_bits": 0,
          "kv_group_size": 64, "load_timeout": 900, "client_timeout": 1800,
          "temperature": 0.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0,
-         "max_tokens": 32768}
+         "max_tokens": 32768, "gguf_engine": "llama.cpp"}
 
 
 class LaunchSettingsTests(unittest.TestCase):
@@ -21,6 +21,8 @@ class LaunchSettingsTests(unittest.TestCase):
         self.assertEqual(launch_settings_from(VALID), VALID)
         self.assertEqual(launch_settings_from({**VALID, "top_k": "40"})["top_k"], 40)
         self.assertIsInstance(launch_settings_from(VALID)["top_p"], float)
+        self.assertEqual(launch_settings_from({**VALID, "gguf_engine": "phollama"})["gguf_engine"],
+                         "phollama")
 
     def test_each_limit_names_itself(self):
         cases = [
@@ -35,6 +37,7 @@ class LaunchSettingsTests(unittest.TestCase):
             ("client_timeout", -5, "timeouts must be positive"),
             ("max_ctx", 1024, "context must be between 4K and 262K tokens"),
             ("prompt_cache_bytes", -1, "prompt cache must be between 0 and 512 GB"),
+            ("gguf_engine", "vllm", "engine must be llama.cpp or phollama"),
         ]
         for name, value, message in cases:
             with self.subTest(setting=name):

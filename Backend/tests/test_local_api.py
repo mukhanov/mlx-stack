@@ -124,7 +124,7 @@ class LocalAPITests(unittest.TestCase):
         full = {"max_ctx": 110_000, "prompt_cache_bytes": 16 * 1024**3, "kv_bits": 0,
                 "kv_group_size": 64, "load_timeout": 900, "client_timeout": 1800,
                 "temperature": 0.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0,
-                "max_tokens": 32768}
+                "max_tokens": 32768, "gguf_engine": "llama.cpp"}
         model = {"model": "org/model", **full}
         cases = [
             ({"model": "org/model"}, "expected all model launch settings"),
@@ -132,6 +132,7 @@ class LocalAPITests(unittest.TestCase):
             ({**model, "temperature": 2}, "temperature must be between 0 and 1"),
             ({**model, "kv_bits": 7}, "KV bits must be 0, 4 or 8"),
             ({**model, "max_ctx": 1024}, "context must be between 4K and 262K tokens"),
+            ({**model, "gguf_engine": "vllm"}, "engine must be llama.cpp or phollama"),
         ]
         for payload, message in cases:
             with self.subTest(payload=payload):

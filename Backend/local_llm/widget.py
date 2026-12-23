@@ -20,7 +20,7 @@ from pathlib import Path
 
 import psutil
 
-from . import applog, clients, hf, images_api, monitor, proxy, servers
+from . import applog, clients, hf, images_api, models, monitor, phollama, proxy, servers
 from .config import LOCAL_ALIAS, SETTING_ENV, Config, launch_settings_from, set_favorite, write_json
 from .imaging import ImageService
 from .model_catalog import ModelCatalog
@@ -40,23 +40,35 @@ def _advertised_context(cfg) -> int:
 
 
 def _backend() -> str:
-    """Backend of the latest stack start: llama for GGUF weights, else mlx."""
+    """Backend of the latest stack start: phollama or llama for GGUF
+    weights, else mlx."""
     for line in reversed(monitor.tail_lines(applog.logs_dir() / "app.log", 200)):
         if "stack start:" in line:
-            return "llama" if " backend=llama" in line else "mlx"
+            return next((name for name in ("phollama", "llama")
+                         if f" backend={name}" in line), "mlx")
     return "mlx"
+
+
+def _main_log(backend: str) -> str:
+    """The main model server's log of a backend."""
+    return {"llama": servers.LLAMA_LOG,
+            "phollama": servers.PHOLLAMA_LOG}.get(backend, servers.MLX_LOG)
 
 
 def _loaded_model(procs, server_up: bool, port: int,
                   helper=False) -> str | None:
     """The model a server serves: read from its command line, else from
     what it reports on its port while that port is up."""
-    wanted = ("mlx-small",) if helper else ("mlx_lm.server", "llama-server")
+    wanted = ("mlx-small",) if helper else ("mlx_lm.server", "llama-server", "Phollama")
     for name, proc in procs:
         if name not in wanted:
             continue
         try:
             cmd = proc.cmdline()
+            if name == "Phollama":
+                # no alias flag: the weights path is the argument, and the
+                # repository is the HF cache directory it sits in
+                return hf.repo_of(cmd[cmd.index("serve") + 1])
             flag = "-a" if name == "llama-server" else "--model"
             if flag in cmd:
                 return cmd[cmd.index(flag) + 1]
@@ -126,7 +138,10 @@ def _launch_in_progress(cfg, main_rss: int) -> dict | None:
     launch = {"model": record.get("model"), "stage": stage, "started": started,
               "elapsed": int(age), "fraction": None}
     weights = hf.model_disk_bytes(cfg.hf_hub, launch["model"])
-    if stage == "weights" and weights:
+    # Phollama reports no load progress, and its resident size is not its
+    # weights (63% of the file with the model served): the bar stays
+    # indeterminate and shows the elapsed seconds
+    if stage == "weights" and weights and record.get("backend") != "phollama":
         launch["fraction"] = min(1.0, max(0.0, (main_rss - _RSS_BASE) / weights))
     return launch
 
@@ -191,14 +206,17 @@ class RequestTracker:
             return state["count"]
 
 
+_PERF_KEYS = ("live_seq", "live_rate", "pre_seq", "pre_rate", "summary",
+              "context", "active", "requests")
+
+
 def _perf(path, request_tracker=None):
-    keys = ("live_seq", "live_rate", "pre_seq", "pre_rate", "summary",
-            "context", "active", "requests")
     requests = request_tracker.count(path) if request_tracker else 0
-    return dict(zip(keys, (*monitor.tail_tokps(path), requests)))
+    return dict(zip(_PERF_KEYS, (*monitor.tail_tokps(path), requests)))
 
 
 _LLAMA_PERF: dict[int, monitor.LlamaPerf] = {}
+_PHOLLAMA_PERF: dict[int, monitor.PhollamaPerf] = {}
 
 
 def _llama_perf_sampler(cfg) -> monitor.LlamaPerf:
@@ -206,16 +224,24 @@ def _llama_perf_sampler(cfg) -> monitor.LlamaPerf:
     return _LLAMA_PERF.setdefault(cfg.mlx_port, monitor.LlamaPerf(cfg.mlx_port))
 
 
+def _phollama_perf_sampler(cfg) -> monitor.PhollamaPerf:
+    """One PhollamaPerf per model port, for the same reason."""
+    return _PHOLLAMA_PERF.setdefault(
+        cfg.mlx_port, monitor.PhollamaPerf(cfg.mlx_port, cfg.api_key))
+
+
 def _main_perf(cfg, path, request_tracker=None) -> dict:
     """The main model's perf block. A llama-server is asked for the request
-    in flight; an MLX server's TOKPS lines are read from its log."""
+    in flight; Phollama for its telemetry, which counts the requests too;
+    an MLX server's TOKPS lines are read from its log."""
+    if path == servers.PHOLLAMA_LOG:
+        return dict(zip(_PERF_KEYS, _phollama_perf_sampler(cfg).sample()))
     if path == servers.LLAMA_LOG:
         perf = _llama_perf_sampler(cfg).sample(path)
     else:
         perf = monitor.tail_tokps(path)
     requests = request_tracker.count(path) if request_tracker else 0
-    return dict(zip(("live_seq", "live_rate", "pre_seq", "pre_rate", "summary",
-                     "context", "active", "requests"), (*perf, requests)))
+    return dict(zip(_PERF_KEYS, (*perf, requests)))
 
 
 class _AdoptedProcess:
@@ -730,6 +756,20 @@ def _safe_model_settings(cfg, model, values, reclaimable_bytes=0,
     return values
 
 
+def _phollama_option(cfg, model) -> dict | None:
+    """What the launch form needs to offer Phollama for a model: None when
+    the model has no GGUF weights; else whether it may serve them here,
+    why not when it may not, and the release that would be used."""
+    gguf = ("gguf" in model.lower() or model in models.GGUF_LORAS
+            or bool(hf.local_gguf_files(cfg.hf_hub, model)))
+    if not gguf:
+        return None
+    reason = ("Phollama cannot apply LoRA adapters" if model in models.GGUF_LORAS
+              else phollama.unavailable(cfg.phollama))
+    return {"available": reason is None, "reason": reason,
+            "version": phollama.VERSION}
+
+
 def _context_settings(cfg, model) -> dict:
     """Launch settings of `model` for the app's form, with the memory
     figures its forecast is drawn from."""
@@ -752,6 +792,7 @@ def _context_settings(cfg, model) -> dict:
         "weights_bytes": hf.model_disk_bytes(cfg.hf_hub, model),
         "cache_limit_bytes": hf.memory_cache_limit(cfg.hf_hub, model, freed),
         "config_preview": clients.config_preview(cfg),
+        "phollama": _phollama_option(cfg, model),
     }
 
 
@@ -771,8 +812,11 @@ def _llm_state(cfg, controller) -> dict:
     request is in flight (the server's active-request counter), the memory
     an unload would free, and the KV and prompt cache a loaded model may
     still allocate beyond what it uses now."""
-    main_log = servers.LLAMA_LOG if _backend() == "llama" else servers.MLX_LOG
-    if main_log == servers.LLAMA_LOG:
+    main_log = _main_log(_backend())
+    if main_log == servers.PHOLLAMA_LOG:
+        live, _rate, pre, _prate, _summary, _ctx, active = (
+            _phollama_perf_sampler(cfg).sample()[:7])
+    elif main_log == servers.LLAMA_LOG:
         live, _rate, pre, _prate, _summary, _ctx, active = _llama_perf_sampler(cfg).sample(main_log)
     else:
         live, _rate, pre, _prate, _summary, _ctx, active = monitor.tail_tokps(main_log)
@@ -852,7 +896,7 @@ class StandaloneProxy:
 def snapshot(cfg, controller, images: ImageService | None = None) -> dict:
     """One monitor sample; all values are JSON primitives."""
     backend = _backend()
-    main_log = servers.LLAMA_LOG if backend == "llama" else servers.MLX_LOG
+    main_log = _main_log(backend)
     main_up = monitor.port_ok(cfg.mlx_port)
     small_up = bool(cfg.mlx_small_port and monitor.port_ok(cfg.mlx_small_port))
     percpu = psutil.cpu_percent(percpu=True)

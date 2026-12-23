@@ -40,12 +40,10 @@ def _llama_root() -> Path:
     return stack_home() / "llama.cpp"
 
 
-def _download_build(root: Path) -> str:
-    tag = _LLAMA_TAG
-    url = _DOWNLOAD.format(tag=tag, asset=_ASSET.format(tag=tag))
-    ui.info(f"Downloading llama.cpp {tag} (~16MB) from GitHub releases")
-    root.mkdir(parents=True, exist_ok=True)
-    tar_path = root / f"llama-{tag}.tar.gz"
+def _download_verified(url: str, tar_path: Path, sha256: str, label: str) -> None:
+    """Fetch a release archive to `tar_path` and keep it only when its
+    SHA-256 is `sha256`: a mismatch raises SystemExit naming `label` and
+    leaves nothing behind. Shared with the Phollama release (phollama.py)."""
     digest = hashlib.sha256()
     with _fetch(url, timeout=300) as r, open(tar_path, "wb") as f:
         total = int(r.headers.get("content-length") or 0)
@@ -59,10 +57,19 @@ def _download_build(root: Path) -> str:
                       f" ({done // 1024 // 1024}MB)", end="", flush=True)
     print()
     actual = digest.hexdigest()
-    if actual != _LLAMA_SHA256:
+    if actual != sha256:
         tar_path.unlink(missing_ok=True)
-        raise SystemExit(f"   llama.cpp {tag}: sha256 mismatch after download "
-                         f"(expected {_LLAMA_SHA256}, got {actual})")
+        raise SystemExit(f"   {label}: sha256 mismatch after download "
+                         f"(expected {sha256}, got {actual})")
+
+
+def _download_build(root: Path) -> str:
+    tag = _LLAMA_TAG
+    url = _DOWNLOAD.format(tag=tag, asset=_ASSET.format(tag=tag))
+    ui.info(f"Downloading llama.cpp {tag} (~16MB) from GitHub releases")
+    root.mkdir(parents=True, exist_ok=True)
+    tar_path = root / f"llama-{tag}.tar.gz"
+    _download_verified(url, tar_path, _LLAMA_SHA256, f"llama.cpp {tag}")
     try:
         # filter="data" (py3.12+): refuses path traversal / absolute members
         with tarfile.open(tar_path) as tf:
