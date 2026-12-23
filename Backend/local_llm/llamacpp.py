@@ -107,13 +107,27 @@ def ensure_llama_server(override: str) -> str:
 # --- GGUF header -----------------------------------------------------------------
 #
 # GGUF repos ship no config.json; the context window and KV geometry live
-# in the header of the .gguf itself. We parse just the metadata key/values
-# (tensor tables are skipped) — everything the context math needs.
+# in the header of the .gguf itself. We parse the metadata key/values and
+# the tensor table's names and sizes.
 
 _MAGIC = b"GGUF"
 _SCALAR = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i",
            10: "<Q", 11: "<q"}   # u8..i64 by spec type id
 _SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+# ggml tensor types: (elements per block, bytes per block)
+_BLOCKS = {
+    0: (1, 4), 1: (1, 2),                                   # f32, f16
+    2: (32, 18), 3: (32, 20), 6: (32, 22), 7: (32, 24),     # q4_0, q4_1, q5_0, q5_1
+    8: (32, 34), 9: (32, 36),                               # q8_0, q8_1
+    10: (256, 84), 11: (256, 110), 12: (256, 144),          # q2_k, q3_k, q4_k
+    13: (256, 176), 14: (256, 210), 15: (256, 292),         # q5_k, q6_k, q8_k
+    16: (256, 66), 17: (256, 74), 18: (256, 98),            # iq2_xxs, iq2_xs, iq3_xxs
+    19: (256, 50), 20: (32, 18), 21: (256, 110),            # iq1_s, iq4_nl, iq3_s
+    22: (256, 82), 23: (256, 136),                          # iq2_s, iq4_xs
+    24: (1, 1), 25: (1, 2), 26: (1, 4), 27: (1, 8), 28: (1, 8),   # i8..i64, f64
+    29: (256, 56), 30: (1, 2),                              # iq1_m, bf16
+    34: (256, 54), 35: (256, 66), 39: (32, 17),             # tq1_0, tq2_0, mxfp4
+}
 
 
 def _u32(f) -> int:
@@ -139,37 +153,68 @@ def _skip_array(f, elem_type: int, count: int) -> None:
         f.seek(_SIZES[elem_type] * count, 1)
 
 
+def _header(f) -> tuple[int, dict]:
+    """(tensor count, scalar metadata) of a GGUF v2/v3 file, with the file
+    positioned at its tensor table; (0, {}) for anything else."""
+    try:
+        if f.read(4) != _MAGIC:
+            return 0, {}
+        version = _u32(f)
+        if version < 2:
+            return 0, {}
+        tensors = _u64(f)
+        out = {}
+        for _ in range(_u64(f)):
+            key = _read_str(f)
+            t = _u32(f)
+            if t == 8:
+                out[key] = _read_str(f)
+            elif t == 9:
+                _skip_array(f, _u32(f), _u64(f))
+            elif fmt := _SCALAR.get(t):
+                out[key] = struct.unpack(fmt, f.read(_SIZES[t]))[0]
+            elif t == 6:
+                out[key] = struct.unpack("<f", f.read(4))[0]
+            elif t in (7, 12):
+                out[key] = struct.unpack("<?" if t == 7 else "<d",
+                                         f.read(1 if t == 7 else 8))[0]
+            else:
+                break         # unknown type — the rest can't be skipped
+        return tensors, out
+    except (OSError, struct.error, ValueError, KeyError):
+        return 0, {}
+
+
 def gguf_meta(path) -> dict:
     """Scalar metadata from a GGUF v2/v3 header (arrays skipped);
     {} when the file is unreadable or truncated."""
     try:
         with open(path, "rb") as f:
-            if f.read(4) != _MAGIC:
-                return {}
-            version = _u32(f)
-            if version < 2:
-                return {}
-            f.seek(8, 1)          # tensor count — never read here
-            out = {}
-            for _ in range(_u64(f)):
-                key = _read_str(f)
-                t = _u32(f)
-                if t == 8:
-                    out[key] = _read_str(f)
-                elif t == 9:
-                    _skip_array(f, _u32(f), _u64(f))
-                elif fmt := _SCALAR.get(t):
-                    out[key] = struct.unpack(fmt, f.read(_SIZES[t]))[0]
-                elif t == 6:
-                    out[key] = struct.unpack("<f", f.read(4))[0]
-                elif t in (7, 12):
-                    out[key] = struct.unpack("<?" if t == 7 else "<d",
-                                             f.read(1 if t == 7 else 8))[0]
-                else:
-                    break         # unknown type — the rest can't be skipped
-            return out
-    except (OSError, struct.error, ValueError):
+            return _header(f)[1]
+    except OSError:
         return {}
+
+
+def gguf_tensor_bytes(path) -> list[tuple[str, int]]:
+    """[(tensor name, bytes)] from a GGUF header — a shard's own tensors in
+    a split set. A type this table doesn't know counts as 1 byte per
+    element; [] when the file is unreadable or truncated."""
+    out = []
+    try:
+        with open(path, "rb") as f:
+            count, _meta = _header(f)
+            for _ in range(count):
+                name = _read_str(f)
+                elements = 1
+                for _ in range(_u32(f)):
+                    elements *= _u64(f)
+                kind = _u32(f)
+                _u64(f)       # offset into the data section
+                block, size = _BLOCKS.get(kind, (1, 1))
+                out.append((name, -(-elements // block) * size))
+    except (OSError, struct.error, ValueError):
+        return []
+    return out
 
 
 def gguf_ctx_kv(path) -> tuple[int, float | None]:

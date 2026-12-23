@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Models that run from disk: a GGUF checkpoint larger than any Mac's memory, served
+  by Phollama streaming the experts from the SSD. It is listed under **Runs from disk**
+  whatever the search would rank it, a download fetches its one quantization and
+  nothing else from the repository (refused up front when the disk cannot hold it),
+  and a load starts Phollama in its streaming mode with an expert cache of an eighth
+  of the RAM. The launch forecast counts what stays in memory — everything but the
+  experts, read from the GGUF header, plus that cache — instead of the file. The
+  first checkpoint is `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` at `UD-IQ2_XXS`
+  (280 GiB); `OLLMLX_DISK_MODELS=org/repo:QUANT,…` names more. Phollama's
+  `--moe-cache-aware` is not used: it biases routing towards cached experts.
+
+**Not exercised:** a checkpoint larger than memory on the development Mac. The
+streaming mode was run there on a 36 GB model that fits — the stack came up and
+answered at 63 tok/s where it answers at 110–117 without the mode — and the
+larger model's speed and memory use are unmeasured.
+
 ## v0.3.0 — 2026-12-23
 
 ### Added

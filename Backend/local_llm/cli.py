@@ -34,6 +34,11 @@ servers are downloaded on first use. [quant] names a GGUF quantization — file
 name, quant name or a substring of it; the default is the largest that fits
 free RAM.
 
+A checkpoint that runs from disk — weights larger than memory, listed in
+models.DISK_MODELS or named by OLLMLX_DISK_MODELS as org/repo:QUANT — is
+Phollama's alone: its quantization is fetched by default and the experts are
+streamed from the file.
+
 serve fetches the model when it is missing, starts the model server (:19797),
 the helper model for fast calls (:8081) and the client proxy (:4000), previews
 and backs up pi, omp, opencode and Claude Code settings before updating them,
@@ -47,7 +52,8 @@ CLIENT_TIMEOUT, OLLMLX_TEMP, OLLMLX_TOP_P, OLLMLX_TOP_K, OLLMLX_MIN_P,
 OLLMLX_MAX_TOKENS, OLLMLX_GGUF_ENGINE (llama.cpp or phollama, for GGUF models);
 OLLMLX_SMALL_MODEL (helper model), OLLMLX_LLAMA_SERVER (path to a llama-server
 binary; default: a managed download), OLLMLX_PHOLLAMA (path to a Phollama
-binary; default: a managed download)."""
+binary; default: a managed download), OLLMLX_DISK_MODELS (further checkpoints
+that run from disk: org/repo:QUANT, comma-separated)."""
 
 
 class LaunchProgress:
@@ -139,13 +145,12 @@ def _pick_gguf_group(model: str, groups, quant: str | None):
     (Q4_K_M, q4, full file name), else the largest that fits free RAM with
     headroom — clamping to the smallest beats refusing to start."""
     if quant:
-        q = quant.lower()
-        for label, _total, names in groups:
-            if q in label.lower():
-                return label, names
-        known = ", ".join(g[0] for g in groups[:8])
-        raise SystemExit(f"   no GGUF file matching '{quant}' in {model};"
-                         f" available: {known}")
+        group = hf.gguf_group(groups, quant)
+        if group is None:
+            known = ", ".join(g[0] for g in groups[:8])
+            raise SystemExit(f"   no GGUF file matching '{quant}' in {model};"
+                             f" available: {known}")
+        return group[0], group[2]
     # 15% weights headroom + 2G floor for KV/runtime, like the crash guard
     budget = psutil.virtual_memory().available - 2 * 1024 ** 3
     for label, total, names in groups:          # largest first
@@ -166,7 +171,11 @@ def _gguf_prepare(cfg: Config, model: str, quant: str | None = None):
     local = hf.local_gguf_files(cfg.hf_hub, model)
     sizes = {name: size for name, size in local}
     groups = hf.gguf_groups(local)
+    # a disk model's shards are always checked against the repository: a
+    # cancelled download leaves its first ones, and a set that looks whole
+    # would reach the server half there
     need_remote = (not groups
+                   or models.disk_quant(model) is not None
                    or not any(hf.gguf_set_complete(g[2]) for g in groups)
                    or (quant and not any(quant.lower() in g[0].lower()
                                          for g in groups)))
@@ -179,7 +188,9 @@ def _gguf_prepare(cfg: Config, model: str, quant: str | None = None):
                     " files; retry, or pass a quant that's already"
                     " downloaded")
         else:
-            sizes.update({n: s for n, s in remote if n not in sizes})
+            # the repository's paths are the names to fetch by; a shard
+            # already on disk (listed by its base name) keeps its local size
+            sizes = {n: sizes.get(n.rsplit("/", 1)[-1], s) for n, s in remote}
             groups = hf.gguf_groups(list(sizes.items()))
     if groups and not any(hf.gguf_set_complete(g[2]) for g in groups):
         # shard2 without shard1 (fetch in flight or dead) must not reach
@@ -213,6 +224,11 @@ def _gguf_engine(cfg: Config, model: str, gguf: bool, lora: bool) -> str:
     for a LoRA alias (Phollama cannot apply adapters). An engine this Mac
     cannot run is refused before anything is started."""
     engine = cfg.gguf_engine if gguf else "llama.cpp"
+    disk = gguf and models.disk_quant(model) is not None
+    if disk:
+        # llama.cpp needs the whole file in memory: a disk model has
+        # Phollama alone
+        engine = "phollama"
     if engine not in GGUF_ENGINES:
         raise SystemExit(f"   OLLMLX_GGUF_ENGINE={engine} — expected"
                          f" {' or '.join(GGUF_ENGINES)}")
@@ -224,7 +240,9 @@ def _gguf_engine(cfg: Config, model: str, gguf: bool, lora: bool) -> str:
         from . import phollama   # local import: keeps non-GGUF starts lean
         reason = phollama.unavailable(cfg.phollama)
         if reason:
-            raise SystemExit(f"   {reason}")
+            raise SystemExit(f"   {reason}" if not disk else
+                             f"   {model} runs from disk, which takes"
+                             f" Phollama: {reason}")
     return engine
 
 
@@ -262,19 +280,28 @@ def _boot(cfg: Config, model: str, quant: str | None,
     lora = models.GGUF_LORAS.get(model)
     weights_model = lora["base"] if lora else model
     gguf_path = _gguf_prepare(
-        cfg, weights_model, quant or (lora["quant"] if lora else None))
+        cfg, weights_model,
+        quant or (lora["quant"] if lora else None)
+        or models.disk_quant(weights_model))
     lora_path = (_gguf_prepare(cfg, lora["repo"], lora["file"])
                  if lora else None)
     engine = _gguf_engine(cfg, model, bool(gguf_path), bool(lora_path))
+    disk = engine == "phollama" and models.disk_quant(weights_model) is not None
     backend = ("mlx" if gguf_path is None
                else "phollama" if engine == "phollama" else "llama")
     log.info("stack start: model=%s backend=%s mlx=:%d small=:%d proxy=:%d",
              model, backend, cfg.mlx_port, cfg.mlx_small_port,
              cfg.proxy_port)
     ui.info(f"Model: {model}"
-            + (f" · {gguf_path.name} (GGUF · {engine})" if gguf_path else "")
+            + (f" · {gguf_path.name} (GGUF · {engine}"
+               + (" · streamed from disk" if disk else "") + ")"
+               if gguf_path else "")
             + (f" + {lora_path.name} (LoRA)" if lora_path else ""))
-    if gguf_path:
+    if disk:
+        # Phollama streams the experts from the file: what sits in memory
+        # is everything else, plus its expert cache
+        weights = hf.resident_bytes(cfg.hf_hub, weights_model)
+    elif gguf_path:
         # the quant file and optional LoRA are the whole download;
         # _gguf_prepare fetched both
         weights = (gguf_path.stat().st_size
@@ -361,7 +388,7 @@ def _boot(cfg: Config, model: str, quant: str | None,
         ui.info(f"model context capped at {max_input} tokens"
                 " (prompt-cache budget) — oversized requests are refused,"
                 " clients compact before it OOMs")
-    state = {"big": None, "small": None, "backend": backend,
+    state = {"big": None, "small": None, "backend": backend, "disk": disk,
              "gguf_path": str(gguf_path) if gguf_path else None,
              "lora_path": str(lora_path) if lora_path else None}
     servers.start_proxy(cfg, model, small_ok)

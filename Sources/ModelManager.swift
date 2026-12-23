@@ -69,6 +69,9 @@ struct ModelInfo: Decodable, Identifiable {
     let imageSettings: ImageGenerationSettings?
     let repo: String?
     let imageRating: ImageRating?
+    /// A model whose weights exceed memory: Phollama streams its experts
+    /// from disk. nil for a model that has to fit as a whole.
+    let disk: DiskInfo?
 
     var isImage: Bool { modality == "image" }
     /// What a row is called: the catalog's display name, else its repo id.
@@ -130,6 +133,8 @@ struct ModelCatalogResponse: Decodable {
     let smallModel: String
     let downloaded: [ModelInfo]
     let models: [ModelInfo]
+    /// Models that run from disk, offered apart from the search
+    let diskModels: [ModelInfo]?
     let images: [ModelInfo]?
     let imageRuntime: ImageRuntimeStatus?
     let imageMcp: ImageMcpInfo?
@@ -209,6 +214,22 @@ struct EngineOption: Decodable {
     let version: String
 }
 
+/// A model that runs from disk: its weights are larger than any Mac's
+/// memory, and Phollama streams its experts from the file.
+struct DiskInfo: Decodable {
+    /// The quantization the app fetches and serves
+    let quant: String
+    /// Whether Phollama may serve the model here; `reason` says why not
+    let available: Bool?
+    let reason: String?
+    /// The quantization's bytes on disk
+    let weightsBytes: Int64?
+    /// What a load keeps in memory: everything but the experts, plus
+    /// Phollama's expert cache of `cacheMib` MiB (the launch form's)
+    let residentBytes: Int64?
+    let cacheMib: Int?
+}
+
 struct LaunchSettings: Decodable {
     let settings: LaunchParameters
     let defaults: LaunchParameters
@@ -224,6 +245,8 @@ struct LaunchSettings: Decodable {
     let configPreview: ConfigPreview
     /// nil for a model without GGUF weights
     let phollama: EngineOption?
+    /// nil for a model that has to fit in memory as a whole
+    let disk: DiskInfo?
 }
 
 enum CatalogSort: String, CaseIterable, Identifiable {
@@ -248,6 +271,8 @@ enum CatalogFormat: String, CaseIterable, Identifiable {
 final class ModelManagerModel: ObservableObject {
     @Published private(set) var downloaded: [ModelInfo] = []
     @Published private(set) var models: [ModelInfo] = []
+    /// Models that run from disk and are not downloaded yet
+    @Published private(set) var diskModels: [ModelInfo] = []
     @Published private(set) var ramGb = 0
     @Published private(set) var gpu = "Apple Silicon"
     @Published private(set) var loading = false
@@ -279,6 +304,7 @@ final class ModelManagerModel: ObservableObject {
     @Published private(set) var launchSettingsLoaded = false
     @Published private(set) var launchDefaults = LaunchParameters()
     @Published private(set) var launchPhollama: EngineOption?
+    @Published private(set) var launchDisk: DiskInfo?
     @Published private(set) var launchKVBytesPerToken: Double?
     @Published private(set) var launchModelContext: Int?
     @Published private(set) var launchAvailableBytes: Int64 = 0
@@ -461,8 +487,14 @@ final class ModelManagerModel: ObservableObject {
         do {
             try await post(item.isImage ? "/images/models/\(model)/download" : "/download",
                            model: model)
+            // the row leaves its list and shows its download under Downloaded
+            var local: ModelInfo?
             if let index = models.firstIndex(where: { $0.id == model }) {
-                var local = models.remove(at: index)
+                local = models.remove(at: index)
+            } else if let index = diskModels.firstIndex(where: { $0.id == model }) {
+                local = diskModels.remove(at: index)
+            }
+            if var local {
                 local.downloading = true
                 if !downloaded.contains(where: { $0.id == model }) {
                     downloaded.insert(local, at: 0)
@@ -538,6 +570,9 @@ final class ModelManagerModel: ObservableObject {
                 if let index = models.firstIndex(where: { $0.id == id }) {
                     models[index].apply(job)
                 }
+                if let index = diskModels.firstIndex(where: { $0.id == id }) {
+                    diskModels[index].apply(job)
+                }
             }
             return jobs.values.contains(where: { $0.active })
         } catch {
@@ -583,6 +618,7 @@ final class ModelManagerModel: ObservableObject {
             hasHfToken = payload.hasHfToken ?? false
             if !background || !localOnly {
                 models = append ? models + payload.models : payload.models
+                diskModels = payload.diskModels ?? []
                 hasMore = payload.hasMore
                 total = payload.total
             }
@@ -597,7 +633,10 @@ final class ModelManagerModel: ObservableObject {
         } catch {
             guard request == generation else { return }
             self.error = error.localizedDescription
-            if !append && (!background || !localOnly) { models = [] }
+            if !append && (!background || !localOnly) {
+                models = []
+                diskModels = []
+            }
         }
     }
 
@@ -625,6 +664,7 @@ final class ModelManagerModel: ObservableObject {
             launchDraft = settings.settings
             launchDefaults = settings.defaults
             launchPhollama = settings.phollama
+            launchDisk = settings.disk
             launchKVBytesPerToken = settings.kvBytesPerToken
             launchModelContext = settings.modelCtx
             launchAvailableBytes = settings.budgetAvailableBytes
@@ -657,6 +697,10 @@ final class ModelManagerModel: ObservableObject {
         // llama.cpp is the engine that is always there
         if launchDraft.ggufEngine == "phollama", launchPhollama?.available != true {
             launchDraft.ggufEngine = "llama.cpp"
+        }
+        // a model that runs from disk has Phollama alone: it gets it by default
+        if launchDisk != nil, launchPhollama?.available == true {
+            launchDraft.ggufEngine = "phollama"
         }
     }
 
@@ -1205,6 +1249,37 @@ struct ModelManagerView: View {
         .allowsHitTesting(!visibleDownloaded.isEmpty)
     }
 
+    /// Models larger than memory, offered apart from the search: a score
+    /// that assumes the weights fit ranks them nowhere. They are text models
+    /// whatever the format filter says — Phollama runs them.
+    private var diskRows: [ModelInfo] {
+        guard model.modality.showsText else { return [] }
+        return model.diskModels.filter { matches($0) }
+    }
+
+    private var diskHeader: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Runs from disk")
+                    .font(.headline)
+                Text("larger than memory · Phollama streams the experts from the SSD")
+                    .font(mono(11))
+                    .foregroundStyle(C.dim)
+                    .lineLimit(1)
+                Spacer()
+            }
+            if diskRows.allSatisfy({ $0.disk?.available == false }),
+               let reason = diskRows.first?.disk?.reason {
+                Text(reason)
+                    .font(.system(size: 11))
+                    .foregroundStyle(C.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private var catalogBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1238,6 +1313,15 @@ struct ModelManagerView: View {
             ModelTableHeader(showActions: true, column: $sortColumn, ascending: $sortAscending)
             ScrollView {
                 LazyVStack(spacing: 0) {
+                    if !diskRows.isEmpty {
+                        // first in the list, above whatever the search ranked
+                        diskHeader
+                        ForEach(diskRows) { item in
+                            CatalogModelRow(item: item, model: model, selected: item.id == model.selected)
+                                .selectableRow("Show model details") { model.selected = item.id }
+                            Divider().opacity(0.25)
+                        }
+                    }
                     ForEach(visibleCatalog) { item in
                         if item.isImage {
                             ImageCatalogRow(item: item, model: model, selected: item.id == model.selected)
@@ -1252,7 +1336,7 @@ struct ModelManagerView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
-                if visibleCatalog.isEmpty {
+                if visibleCatalog.isEmpty && diskRows.isEmpty {
                     VStack(spacing: 8) {
                         Text("No models match these filters")
                             .font(.callout)
@@ -1529,17 +1613,27 @@ private struct LaunchParametersView: View {
     private var engineBox: some View {
         GroupBox("Engine") {
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Picker("Engine", selection: $model.launchDraft.ggufEngine) {
-                        Text("llama.cpp").tag("llama.cpp")
-                        if model.launchPhollama?.available == true {
-                            Text("Phollama \(model.launchPhollama?.version ?? "")").tag("phollama")
+                if model.launchDisk != nil {
+                    // a model that runs from disk has Phollama alone: nothing to choose
+                    Text("Phollama \(model.launchPhollama?.version ?? "") runs it from disk")
+                        .font(mono(11, .semibold))
+                    Text("The weights (\(humanBytes(model.launchDisk?.weightsBytes ?? 0))) stay on the SSD and Phollama streams the experts from there. About \(humanBytes(model.launchDisk?.residentBytes ?? 0)) sit in memory — everything but the experts, plus a \(String((model.launchDisk?.cacheMib ?? 0) / 1024)) GiB expert cache — and that is what the forecast below counts.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(C.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack {
+                        Picker("Engine", selection: $model.launchDraft.ggufEngine) {
+                            Text("llama.cpp").tag("llama.cpp")
+                            if model.launchPhollama?.available == true {
+                                Text("Phollama \(model.launchPhollama?.version ?? "")").tag("phollama")
+                            }
                         }
+                        .labelsHidden()     // the group's title is the label
+                        .accessibilityLabel("Engine")
+                        .accessibilityHint("The server that runs this model's GGUF weights")
+                        LaunchHelpIcon(text: "The server that runs GGUF weights. llama.cpp is the default. Phollama is an alternative with its own chat templates; it reports no loading progress, so the bar animates until the model is ready.")
                     }
-                    .labelsHidden()     // the group's title is the label
-                    .accessibilityLabel("Engine")
-                    .accessibilityHint("The server that runs this model's GGUF weights")
-                    LaunchHelpIcon(text: "The server that runs GGUF weights. llama.cpp is the default. Phollama is an alternative with its own chat templates; it reports no loading progress, so the bar animates until the model is ready.")
                 }
                 if let reason = model.launchPhollama?.reason, model.launchPhollama?.available == false {
                     Text(reason)
@@ -1628,7 +1722,9 @@ private struct LaunchParametersView: View {
                     }
                     Text("Budget \(humanBytes(model.launchAvailableBytes))"
                          + " · Reclaimable \(humanBytes(model.launchReclaimableBytes))"
-                         + " · Weights \(humanBytes(model.launchWeightsBytes))"
+                         + (model.launchDisk == nil
+                            ? " · Weights \(humanBytes(model.launchWeightsBytes))"
+                            : " · In memory \(humanBytes(model.launchWeightsBytes))")
                          + String(format: " · KV %.1f GB", kvGB)
                          + String(format: " · Remaining %.1f GB", remainingGB))
                         .font(mono(10))
@@ -1946,6 +2042,10 @@ private struct ModelDataColumns: View {
                     if item.recommended { modelBadge("recommended") }
                     if item.downloading { modelBadge("downloading", color: C.yellow) }
                     if item.gguf { modelBadge("GGUF") }
+                    if item.disk != nil {
+                        modelBadge("from disk", color: C.cyan)
+                            .help("The weights are larger than memory: Phollama streams the experts from the SSD and keeps only the rest in RAM")
+                    }
                     if item.tools { modelBadge("tools") }
                     if loaded { modelBadge("loaded", color: C.green) }
                     if item.deletedBefore { modelBadge("deleted", color: C.yellow) }
@@ -1980,6 +2080,12 @@ private struct ModelDataColumns: View {
                     Text("on disk")
                         .font(.system(size: 9))
                         .foregroundStyle(C.dim)
+                } else if let disk = item.disk {
+                    // the one quantization a download fetches
+                    Text(disk.quant)
+                        .font(.system(size: 9))
+                        .foregroundStyle(C.dim)
+                        .lineLimit(1)
                 }
             }
             .frame(width: 74, alignment: .trailing)
@@ -1990,6 +2096,11 @@ private struct ModelDataColumns: View {
                     Text("too large")
                         .font(.system(size: 9, weight: .medium))
                         .foregroundStyle(C.red)
+                } else if item.disk != nil {
+                    Text("in memory")
+                        .font(.system(size: 9))
+                        .foregroundStyle(C.dim)
+                        .help("What a load keeps in RAM: everything but the experts, plus Phollama's expert cache. The weights stay on disk.")
                 }
             }
             .frame(width: 68, alignment: .trailing)
@@ -2396,9 +2507,10 @@ private struct CatalogModelRow: View {
                         Button(buttonTitle) {
                             Task { await model.download(item) }
                         }
-                        .disabled(busy || item.fits == false)
+                        .disabled(busy || item.fits == false || item.disk?.available == false)
                         .help(item.fits == false
                               ? "\(ramLabel(item)) needed — this Mac has \(model.ramGb) GB. Choose a smaller quantization"
+                              : item.disk?.available == false ? (item.disk?.reason ?? "")
                               : "Download \(item.id)")
                         .accessibilityLabel("\(buttonTitle) \(item.id)")
                     }

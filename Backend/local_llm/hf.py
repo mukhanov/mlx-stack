@@ -18,7 +18,7 @@ from pathlib import Path
 
 import psutil
 
-from . import ui
+from . import models, ui
 
 # A local TUN proxy hands out fake IPs for *.huggingface.co / *.hf.co, on
 # which TLS dies. Resolve them via DoH (1.1.1.1) and pin the result.
@@ -120,16 +120,32 @@ def _repo_info(repo: str, token: str | None, revision: str | None = None) -> dic
         return None
 
 
-def fetch_stats(repo: str, token: str | None, revision: str | None = None) -> dict:
-    """Current downloads, likes and total repository size in bytes. Raises
+def _gguf_size(sizes: dict, quant: str | None) -> int:
+    """What a download of this repository adds up to: every file, or only
+    the shards of the GGUF quantization `quant` names."""
+    if not quant:
+        return sum(sizes.values())
+    files = [(name, size) for name, size in sizes.items()
+             if _is_model_gguf(name.rsplit("/", 1)[-1])]
+    group = gguf_group(gguf_groups(files), quant)
+    if group is None:
+        raise ValueError(f"no GGUF file matching '{quant}'")
+    return sum(sizes[name] for name in group[2])
+
+
+def fetch_stats(repo: str, token: str | None, revision: str | None = None,
+                quant: str | None = None) -> dict:
+    """Current downloads, likes and size in bytes — of the whole repository,
+    or of one GGUF quantization's shards when `quant` names them. Raises
     when the HF API is unreachable."""
     data = _repo_info(repo, token, revision)
     if data is None:
         raise OSError(f"Hugging Face API unreachable for {repo}")
+    sizes = {s.get("rfilename", ""): int(s.get("size") or 0)
+             for s in data.get("siblings", [])}
     return {"downloads": int(data.get("downloads") or 0),
             "likes": int(data.get("likes") or 0),
-            "size_bytes": sum(int(s.get("size") or 0)
-                              for s in data.get("siblings", []))}
+            "size_bytes": _gguf_size(sizes, quant)}
 
 
 def repo_size(repo: str, token: str | None, revision: str | None = None,
@@ -175,6 +191,26 @@ def gguf_groups(files):
            for base, (total, names) in groups.items()]
     out.sort(key=lambda t: -t[1])
     return out
+
+
+def gguf_group(groups, quant: str):
+    """The (label, total_bytes, [shard names]) whose label contains `quant`
+    (a quant name, a file name, any substring of one — the largest match
+    first), None when none does."""
+    q = quant.lower()
+    return next((g for g in groups if q in g[0].lower()), None)
+
+
+def disk_plan(model: str, token: str | None):
+    """None for a model that is fetched whole. For a disk model
+    (models.disk_quant): (allow_patterns, bytes) — the shard paths of its
+    one quantization and what they add up to; ([], 0) when the HF API is
+    unreachable or lists no such set."""
+    quant = models.disk_quant(model)
+    if not quant:
+        return None
+    group = gguf_group(gguf_groups(repo_gguf_files(model, token) or []), quant)
+    return (group[2], group[1]) if group else ([], 0)
 
 
 def gguf_set_complete(names) -> bool:
@@ -636,36 +672,40 @@ def is_cached(hf_hub: Path, repo: str) -> bool:
     return bool(gg) and all(p.exists() for p in gg)
 
 
-def local_gguf_files(hf_hub: Path, repo: str):
-    """[(file name, bytes)] of servable .gguf files in the local snapshot
-    with live links — subdirs included, side files excluded."""
+def local_gguf_paths(hf_hub: Path, repo: str) -> list[Path]:
+    """The servable .gguf files in the local snapshot, live links only and
+    in shard order — subdirs included, side files excluded. Every real
+    .gguf part starts with the container magic; a raced/corrupt blob must
+    not be served."""
     out = []
     for snap in (model_dir(hf_hub, repo) / "snapshots").glob("*"):
         if not snap.is_dir():
             continue
-        for f in snap.rglob("*.gguf"):
+        for f in sorted(snap.rglob("*.gguf")):
             if not _is_model_gguf(f.name):
                 continue
             try:
-                if f.exists():   # broken symlink -> skip, stat follows it
-                    with open(f, "rb") as fh:
-                        # every real .gguf part starts with the container
-                        # magic; a raced/corrupt blob must not be served
-                        if fh.read(4) != b"GGUF":
-                            continue
-                    out.append((f.name, f.stat().st_size))
+                with open(f, "rb") as fh:
+                    if f.exists() and fh.read(4) == b"GGUF":   # broken link -> skip
+                        out.append(f)
             except OSError:
                 continue
     return out
 
 
+def local_gguf_files(hf_hub: Path, repo: str):
+    """[(file name, bytes)] of servable .gguf files in the local snapshot
+    with live links — subdirs included, side files excluded."""
+    return [(f.name, f.stat().st_size) for f in local_gguf_paths(hf_hub, repo)]
+
+
 def gguf_local_path(hf_hub: Path, repo: str, prefer: str | None = None) -> Path | None:
     """Path of the .gguf to serve: the `prefer` group when given (label
     from gguf_groups), else the largest group; first shard of a split set."""
-    files = local_gguf_files(hf_hub, repo)
-    if not files:
+    paths = local_gguf_paths(hf_hub, repo)
+    if not paths:
         return None
-    groups = gguf_groups(files)          # largest total first
+    groups = gguf_groups([(p.name, p.stat().st_size) for p in paths])   # largest first
     names = None
     if prefer:
         stem = prefer[:-len(".gguf")] if prefer.endswith(".gguf") else prefer
@@ -674,13 +714,7 @@ def gguf_local_path(hf_hub: Path, repo: str, prefer: str | None = None) -> Path 
     if names is None:
         names = groups[0][2]
     want = {n.rsplit("/", 1)[-1] for n in names}   # match on base names
-    for snap in (model_dir(hf_hub, repo) / "snapshots").glob("*"):
-        if not snap.is_dir():
-            continue
-        for f in sorted(snap.rglob("*.gguf")):
-            if f.name in want:           # sorted: shard -00001 first
-                return f
-    return None
+    return next((p for p in paths if p.name in want), None)   # shard -00001 first
 
 
 def _dir_size(root: Path, hub: Path) -> int:
@@ -723,6 +757,22 @@ def model_disk_bytes(hf_hub: Path, repo: str) -> int:
     0 when not on disk — the crash guard's 'weights are this big' number."""
     d = model_dir(hf_hub, repo)
     return _dir_size(d, hf_hub) if d.is_dir() else 0
+
+
+def resident_bytes(hf_hub: Path, repo: str, cache_bytes: int | None = None) -> int:
+    """Bytes a load of `repo` keeps in memory, 0 when it is not on disk:
+    its weights — or, for a disk model, the tensors Phollama does not
+    stream (everything but the experts) plus an expert cache of
+    `cache_bytes` (Phollama's own size for one when not given)."""
+    weights = model_disk_bytes(hf_hub, repo)
+    if not weights or not models.disk_quant(repo):
+        return weights
+    from . import phollama   # lazy: a model that fits never gets this far
+    from .llamacpp import gguf_tensor_bytes
+    streamed = sum(size for path in local_gguf_paths(hf_hub, repo)
+                   for name, size in gguf_tensor_bytes(path) if "_exps" in name)
+    cache = phollama.moe_cache_bytes() if cache_bytes is None else cache_bytes
+    return max(0, weights - streamed) + cache
 
 
 # Diffusion checkpoints (MFLUX): a diffusers model_index.json, or the
@@ -1017,9 +1067,10 @@ def measured_speeds(home: Path) -> dict[str, float]:
 
 
 def memory_cache_limit(hf_hub: Path, repo: str, reclaimable_bytes: int = 0):
-    """Prompt-cache bytes that fit available + reclaimed RAM after weights and reserve."""
+    """Prompt-cache bytes that fit available + reclaimed RAM after what the
+    load keeps in memory and the reserve."""
     available = psutil.virtual_memory().available + reclaimable_bytes
-    weights = model_disk_bytes(hf_hub, repo)
+    weights = resident_bytes(hf_hub, repo)
     reserve = max(2 * 1024**3, int(available * 0.10))
     return max(0, available - reserve - weights)
 

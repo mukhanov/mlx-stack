@@ -81,6 +81,23 @@ size, enable KV-cache quantization (4/8-bit), or unload the helper/small model
 first — these are the same preventions the Monitor suggests after a Metal
 out-of-memory crash (v0.2.0 changelog, *Fixed*).
 
+### A model that runs from disk is not offered, or will not load
+
+**Symptom.** There is no **Runs from disk** list, or its Download button is
+disabled with a macOS reason; from a terminal `local-llm serve` stops with
+"runs from disk, which takes Phollama".
+
+**Cause.** These checkpoints are larger than memory, and only Phollama can
+serve them (llama.cpp needs the whole file in RAM). The managed Phollama
+release needs macOS 27.
+
+**Fix.** Name a Phollama built for this macOS with `OLLMLX_PHOLLAMA`
+(README, *Models*). The download needs the quantization's size free on disk
+— 280 GiB for the first checkpoint — and is refused, with the two numbers,
+when there is less; a download that Hugging Face could not list is refused
+too: retry when online. `OLLMLX_DISK_MODELS` names a checkpoint of your own
+as `org/repo:QUANT`.
+
 ### Loading fails or times out
 
 **Symptom.** The progress bar reports a failed start with a reason, or the load

@@ -53,6 +53,17 @@ def unavailable(override: str = "") -> str | None:
             " binary works through OLLMLX_PHOLLAMA.")
 
 
+def moe_cache_mib() -> int:
+    """The expert cache a disk model gets: an eighth of the RAM, 2 to 16
+    GiB. --cpu-moe alone leaves it at 4 GiB; Phollama's own auto-tune goes
+    up to 10 GiB on 40 GiB of RAM."""
+    return min(16, max(2, ui.total_ram_gb() // 8)) * 1024
+
+
+def moe_cache_bytes() -> int:
+    return moe_cache_mib() * 1024 ** 2
+
+
 def _download() -> str:
     root = _root()
     ui.info(f"Downloading Phollama {VERSION} (~5MB) from GitHub releases")

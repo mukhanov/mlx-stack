@@ -605,12 +605,15 @@ def attach_phollama(cfg, served: str) -> None:
             _proxy.routes[name] = (port, served)
 
 
-def start_phollama(cfg, gguf_path: str, max_input: int | None = None):
+def start_phollama(cfg, gguf_path: str, max_input: int | None = None,
+                   disk: bool = False):
     """Phollama in the mlx slot: GGUF weights on cfg.mlx_port behind the
     OpenAI API. Unlike llama-server it listens only once the model is
     loaded (/health answers then), refuses requests without --api-key and
     names the model after the GGUF's own general.name; the proxy is told
-    both once the server is up. Returns the process and that name."""
+    both once the server is up. A disk model (weights larger than memory)
+    gets Phollama's streaming mode instead of a load into the GPU. Returns
+    the process and that name."""
     from . import phollama
     binary = phollama.ensure_binary(cfg.phollama)
     ui.info(f"Starting Phollama on :{cfg.mlx_port}")
@@ -628,6 +631,14 @@ def start_phollama(cfg, gguf_path: str, max_input: int | None = None):
              # its caches would land in ~/.phollama; nothing of this stack
              # lives there
              "--no-persist-kv", "--no-gguf-cache"]
+    if disk:
+        # Phollama's recipe for a MoE larger than memory: the experts stay
+        # off the GPU and stream from the file, a bounded cache keeps the
+        # hot ones (its own auto-tune does this only up to 40 GiB of RAM).
+        # Its --moe-cache-aware is left out: it biases routing towards
+        # cached experts, and this stack keeps the model's own routing.
+        flags += ["--cpu-moe", "--moe-cache-mib", str(phollama.moe_cache_mib()),
+                  "--lazy-mode", "on", "--batch-size", "256"]
     if cfg.kv_bits == 8:
         flags += ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
     elif cfg.kv_bits:
@@ -670,7 +681,8 @@ def start_big(cfg, model: str, state: dict, max_input: int | None = None):
     leaves in `state` what the watchdog's probe needs: the name it answers
     to and the key it demands."""
     if state["backend"] == "phollama":
-        proc, served = start_phollama(cfg, state["gguf_path"], max_input)
+        proc, served = start_phollama(cfg, state["gguf_path"], max_input,
+                                      disk=state.get("disk", False))
         state.update(served=served, key=cfg.api_key)
         return proc
     if state["backend"] == "llama":
