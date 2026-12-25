@@ -64,7 +64,9 @@ management, and the user can tell from the menu bar what the Mac is doing.
 ## Capabilities and Constraints
 
 - Text models: MLX (`mlx-lm`) and GGUF serving — llama.cpp by default, Phollama as a
-  per-model alternative on macOS 27+ (no LoRA adapters) — with per-model context, cache and
+  per-model alternative on macOS 27+ (no LoRA adapters), and Phollama alone for the
+  checkpoints that run from disk (GGUF larger than memory, experts streamed from the
+  SSD; one curated, more by `OLLMLX_DISK_MODELS`) — with per-model context, cache and
   sampling settings, download management from Hugging Face including gated models (token
   file `~/.mlx-stack/hf-token`, read on every request; editable in Tools).
 - Image generation (Studio): MFLUX runtime, FLUX/Z-Image-class checkpoints, text-to-image,

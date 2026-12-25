@@ -7,6 +7,7 @@ import threading
 import unittest
 from http.client import HTTPConnection
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ["MLX_STACK_HOME"] = tempfile.mkdtemp(
@@ -16,6 +17,7 @@ from local_llm import widget  # noqa: E402
 from local_llm.config import Config  # noqa: E402
 from local_llm.net import HOST  # noqa: E402
 
+GB = 1024**3
 REFUSED = "the local API only answers programs on this machine"
 SNAPSHOT_KEYS = {
     "model", "small_model", "launch_error", "backend", "uptime_seconds",
@@ -26,7 +28,7 @@ SNAPSHOT_KEYS = {
 SETTINGS_KEYS = {
     "settings", "defaults", "kv_bytes_per_token", "effective_ctx", "model_ctx",
     "available_bytes", "reclaimable_bytes", "is_loaded", "budget_available_bytes",
-    "weights_bytes", "cache_limit_bytes", "config_preview",
+    "weights_bytes", "cache_limit_bytes", "config_preview", "disk",
 }
 
 
@@ -119,6 +121,47 @@ class LocalAPITests(unittest.TestCase):
         self.assertEqual(body["is_loaded"], False)
         self.assertEqual(set(body["settings"]), set(body["defaults"]))
         self.assertEqual(body["reclaimable_bytes"], 0)
+
+    def test_a_disk_model_is_queued_by_its_quantization_alone(self):
+        # what the worker is started with is DownloadTests' business; here
+        # nothing is started, so no thread of this job outlives the test
+        shards = ["UD-IQ2_XXS/m-00001-of-00002.gguf", "UD-IQ2_XXS/m-00002-of-00002.gguf"]
+        with patch.dict(widget.models.DISK_MODELS, {"org/model": "UD-IQ2_XXS"}), \
+                patch.object(widget.hf, "disk_plan", return_value=(shards, 92 * GB)), \
+                patch.object(widget.hf, "is_cached", return_value=False), \
+                patch.object(widget.hf, "missing_files", return_value=shards), \
+                patch.object(widget.shutil, "disk_usage",
+                             lambda _path: SimpleNamespace(free=500 * GB)), \
+                patch.object(widget.DownloadManager, "_spawn", lambda _manager, _model: None):
+            self.addCleanup(self.controller.downloads.jobs.pop, "org/model", None)
+            status, body = self.call("POST", "/download", {"model": "org/model"})
+        self.assertEqual((status, body), (202, {"downloading": "org/model"}))
+        job = self.controller.downloads.jobs["org/model"]
+        self.assertEqual((job["patterns"], job["total"]), (shards, 92 * GB))
+
+    def test_a_disk_model_the_disk_cannot_hold_is_refused_with_both_sizes(self):
+        with patch.dict(widget.models.DISK_MODELS, {"org/model": "UD-IQ2_XXS"}), \
+                patch.object(widget.hf, "disk_plan", return_value=(["a.gguf"], 280 * GB)), \
+                patch.object(widget.hf, "is_cached", return_value=False), \
+                patch.object(widget.shutil, "disk_usage",
+                             lambda _path: SimpleNamespace(free=100 * GB)), \
+                patch.object(widget.subprocess, "Popen",
+                             side_effect=AssertionError("a refused download started a worker")):
+            status, body = self.call("POST", "/download", {"model": "org/model"})
+        self.assertEqual(status, 507)
+        self.assertIn("free disk", body["error"])
+        self.assertEqual(self.controller.downloads.all_progress(), {})
+
+    def test_the_launch_form_of_a_disk_model_counts_what_sits_in_memory(self):
+        with patch.dict(widget.models.DISK_MODELS, {"org/model": "UD-IQ2_XXS"}), \
+                patch.object(widget.hf, "model_disk_bytes", return_value=280 * GB), \
+                patch.object(widget.hf, "resident_bytes", return_value=24 * GB), \
+                patch.object(widget.phollama, "moe_cache_mib", return_value=16384):
+            status, body = self.call("GET", "/settings?model=org/model")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["weights_bytes"], 24 * GB)      # not the 280 GiB file
+        self.assertEqual(body["disk"], {"quant": "UD-IQ2_XXS", "weights_bytes": 280 * GB,
+                                        "resident_bytes": 24 * GB, "cache_mib": 16384})
 
     def test_launch_settings_are_checked_before_they_are_saved(self):
         full = {"max_ctx": 110_000, "prompt_cache_bytes": 16 * 1024**3, "kv_bits": 0,

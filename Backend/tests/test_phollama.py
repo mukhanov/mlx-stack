@@ -194,8 +194,8 @@ class PhollamaBootTests(unittest.TestCase):
                 started.append((name, fields))
                 super().stage(name, **fields)
 
-        def start_phollama(_cfg, gguf_path, max_input):
-            started.append(("start_phollama", str(gguf_path), max_input))
+        def start_phollama(_cfg, gguf_path, max_input, **fields):
+            started.append(("start_phollama", str(gguf_path), max_input, fields))
             return "phollama", "Transformers Release"
 
         def start_llama(_cfg, gguf_path, *_args, **_kwargs):
@@ -238,7 +238,7 @@ class PhollamaBootTests(unittest.TestCase):
         self.assertEqual(started, [
             ("prepare", {}),
             ("weights", {"backend": "phollama"}),
-            ("start_phollama", str(home / "model-Q4_K_M.gguf"), 8192),
+            ("start_phollama", str(home / "model-Q4_K_M.gguf"), 8192, {"disk": False}),
             ("helper", {}),
             ("warmup", {}),
         ])

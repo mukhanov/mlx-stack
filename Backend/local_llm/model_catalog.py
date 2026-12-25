@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 
-from . import applog, hf, llmfit, models, runtimes, ui
+from . import applog, hf, llmfit, models, phollama, runtimes, ui
 from .config import favorites as load_favorites
 from .config import note_release_dates, release_dates
 
@@ -81,10 +81,17 @@ class ModelCatalog:
         downloads = downloads or (entry.get("hf_downloads") or 0 if entry else 0)
         likes = likes or (entry.get("hf_likes") or 0 if entry else 0)
         local_score, ram, total, active = models.score(self.ram_gb, rid, downloads)
-        if installed is not None:
+        quant = models.disk_quant(rid)
+        if quant:
+            # a disk model takes as much memory as Phollama does not stream
+            # — known once its header is on disk
+            ram = (-(-hf.resident_bytes(self.cfg.hf_hub, rid) // 1024 ** 3)
+                   if installed is not None else None)
+        elif installed is not None:
             ram = models.ram_estimate_gb(rid, entry, size=size)
         elif ram is None and entry:
             ram = entry.get("recommended_ram_gb")
+        reason = phollama.unavailable(self.cfg.phollama) if quant else None
         rating = llmfit.score(entry, self.ram_gb) if entry else None
         progress = (self.download_manager.progress(rid)
                     if self.download_manager else {})
@@ -94,7 +101,9 @@ class ModelCatalog:
         return {
             "id": rid,
             "modality": "text",
-            "runtime": "llama.cpp" if (gguf or "gguf" in rid.lower()) else "mlx-lm",
+            "runtime": ("phollama" if quant
+                        else "llama.cpp" if (gguf or "gguf" in rid.lower())
+                        else "mlx-lm"),
             "capabilities": runtimes.capabilities(
                 "mlx-lm", ["text_generation"] + (["vision_understanding"] if vision else [])),
             "installed": installed is not None,
@@ -124,6 +133,9 @@ class ModelCatalog:
             "recommended": rid == self.recommended,
             "helper": rid == self.cfg.small_model,
             "fits": None if ram is None else ram <= self.ram_gb,
+            "disk": ({"quant": quant, "available": reason is None,
+                      "reason": reason, "weights_bytes": size_bytes or None}
+                     if quant else None),
         }
 
     def _refresh_metrics(self, rows, live_ids):
@@ -136,7 +148,8 @@ class ModelCatalog:
 
         def fetch(rid):
             try:
-                return rid, hf.fetch_stats(rid, self.cfg.hf_token)
+                return rid, hf.fetch_stats(rid, self.cfg.hf_token,
+                                           quant=models.disk_quant(rid))
             except Exception:
                 return rid, None
 
@@ -152,6 +165,8 @@ class ModelCatalog:
                     row["size_bytes"] = stats["size_bytes"]
                     row["size"] = (ui.human_bytes(stats["size_bytes"])
                                    if stats["size_bytes"] else "")
+                    if row["disk"]:
+                        row["disk"]["weights_bytes"] = stats["size_bytes"] or None
                 if row["rating"] is None:
                     score = models.score(self.ram_gb, rid, stats["downloads"])[0]
                     row["score"] = round(score, 1)
@@ -250,6 +265,7 @@ class ModelCatalog:
                 "small_model": self.cfg.small_model,
                 "images": self._image_rows(),
                 "downloaded": downloaded,
+                "disk_models": [],
                 "models": [],
                 "has_more": False,
                 "total": 0,
@@ -315,9 +331,17 @@ class ModelCatalog:
                     error = f"Hugging Face catalog failed: {exc}"
                     page = []
 
-            remote = [self._row(rid, entry, downloads, likes, gguf=fmt == "gguf",
-                                released=created)
-                      for rid, entry, downloads, likes, created in candidates.values()]
+            # a disk model is offered by itself, wherever the search ranks it
+            for rid in models.disk_models():
+                if rid not in installed_ids and (not query
+                                                 or query.lower() in rid.lower()):
+                    add(rid, (lf or {}).get(rid), live=True)
+
+            rows = [self._row(rid, entry, downloads, likes, gguf=fmt == "gguf",
+                              released=created)
+                    for rid, entry, downloads, likes, created in candidates.values()]
+            disk = [row for row in rows if models.disk_quant(row["id"])]
+            remote = [row for row in rows if not models.disk_quant(row["id"])]
             order = ((lambda row: (-row["downloads"], -row["score"],
                                    row["id"])) if sort == "dl" else
                      (lambda row: (-row["score"], -row["downloads"],
@@ -326,10 +350,11 @@ class ModelCatalog:
             total = len(remote)
             has_more = offset + limit < total
             remote = remote[offset:offset + limit]
-            self._refresh_metrics(downloaded + remote, live_ids)
+            self._refresh_metrics(downloaded + remote + disk, live_ids)
             downloaded.sort(key=lambda row: (-row["score"], row["id"]))
             remote.sort(key=order)
-            self._annotate(downloaded + remote)
+            disk.sort(key=lambda row: row["id"])
+            self._annotate(downloaded + remote + disk)
             return {
                 "ram_gb": self.ram_gb,
                 "has_hf_token": bool(self.cfg.hf_token),
@@ -339,6 +364,7 @@ class ModelCatalog:
                 "small_model": self.cfg.small_model,
                 "images": self._image_rows(),
                 "downloaded": downloaded,
+                "disk_models": disk,
                 "models": remote,
                 "has_more": has_more,
                 "total": total,

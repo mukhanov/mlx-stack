@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import shutil
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,7 +21,7 @@ from pathlib import Path
 
 import psutil
 
-from . import applog, clients, hf, images_api, models, monitor, phollama, proxy, servers
+from . import applog, clients, hf, images_api, models, monitor, phollama, proxy, servers, ui
 from .config import LOCAL_ALIAS, SETTING_ENV, Config, launch_settings_from, set_favorite, write_json
 from .imaging import ImageService
 from .model_catalog import ModelCatalog
@@ -514,28 +515,51 @@ class DownloadManager:
         self.stopping = False
         self._resume()
 
-    def _complete(self, model):
-        """Local links alone are insufficient: early shards may exist while the
-        rest of the repo has not been created yet. Compare against HF's list."""
+    def _complete(self, model, patterns=None):
+        """Local links alone are insufficient: early shards may exist while
+        the rest of the files has not been created yet. Compare against
+        HF's list — of a disk model's quantization alone (`patterns`)."""
         if not hf.is_cached(self.cfg.hf_hub, model):
             return False
-        missing = hf.missing_files(self.cfg.hf_hub, model, self.cfg.hf_token)
+        if patterns is not None and not patterns:
+            return False       # a disk model whose shards could not be listed
+        missing = hf.missing_files(self.cfg.hf_hub, model, self.cfg.hf_token,
+                                   patterns=patterns)
         return missing == []
+
+    def _patterns(self, model):
+        """The shard paths a disk model's job fetches; None for a whole repo."""
+        return (self.jobs.get(model) or {}).get("patterns")
 
     def _spawn(self, model):
         env = dict(os.environ)
         token = self.cfg.hf_token
         if token:
             env["HF_TOKEN"] = token
+        cmd = [sys.executable, "-m", "local_llm.download_worker", model,
+               str(self.cfg.hf_hub)]
+        patterns = self._patterns(model)
+        if patterns is not None:
+            # a disk model fetches its quantization's shards, not the repository
+            spec = self.cfg.home / f"download-{model.replace('/', '--')}.json"
+            write_json(spec, {"allow_patterns": patterns})
+            cmd.append(str(spec))
         try:
-            proc = subprocess.Popen(
-                [sys.executable, "-m", "local_llm.download_worker", model,
-                 str(self.cfg.hf_hub)], env=env)
+            proc = subprocess.Popen(cmd, env=env)
         except OSError as exc:
             self.jobs[model].update(active=False, error=str(exc))
             self._save()
             return
         self.jobs[model]["proc"] = proc
+        # A shard set runs for hours; asleep, the Mac would hold the rest
+        # of it back until someone came back. The assertion lives as long
+        # as the worker — a paused one too, until it is resumed or cancelled.
+        try:
+            subprocess.Popen(["caffeinate", "-i", "-w", str(proc.pid)],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
         self.jobs[model].setdefault("paused", False)
         threading.Thread(target=self._run, args=(model,), daemon=True).start()
 
@@ -553,25 +577,43 @@ class DownloadManager:
         except (OSError, ValueError, AttributeError):
             pending = []
         for model in pending:
-            if not isinstance(model, str) or self._complete(model):
+            if not isinstance(model, str):
+                continue
+            plan = hf.disk_plan(model, self.cfg.hf_token)
+            if self._complete(model, plan and plan[0]):
                 continue
             self.jobs[model] = {"active": True, "error": None,
                                 "bytes": 0, "total": 0, "rate": 0.0}
+            if plan is not None:
+                self.jobs[model]["patterns"] = plan[0]
         self._save()
         for model in self.jobs:
             self._spawn(model)
 
     def start(self, model):
+        plan = hf.disk_plan(model, self.cfg.hf_token)   # asks HF: outside the lock
         with self.lock:
             job = self.jobs.get(model)
             if job and job["active"]:
                 return 202, {"downloading": model}
-            if self._complete(model):
+            if self._complete(model, plan and plan[0]):
                 self.jobs.pop(model, None)
                 self._save()
                 return 200, {"downloaded": model}
+            if plan is not None and not plan[0]:
+                return 502, {"error": f"Hugging Face did not list {model}'s"
+                                      f" {models.disk_quant(model)} files —"
+                                      " retry when online"}
+            if plan and plan[1]:
+                free = shutil.disk_usage(self.cfg.home).free
+                if plan[1] > free:
+                    return 507, {"error": f"needs {ui.human_bytes(plan[1])} of"
+                                          f" free disk; {ui.human_bytes(free)}"
+                                          " free"}
             self.jobs[model] = {"active": True, "error": None,
                                 "bytes": 0, "total": 0, "rate": 0.0}
+            if plan is not None:
+                self.jobs[model].update(patterns=plan[0], total=plan[1])
             self._save()
             self._spawn(model)
             return 202, {"downloading": model}
@@ -579,13 +621,15 @@ class DownloadManager:
     def _run(self, model):
         completed = False
         try:
-            total = hf.repo_size(model, self.cfg.hf_token)
+            total = hf.repo_size(model, self.cfg.hf_token,
+                                 patterns=self._patterns(model))
             with self.lock:
                 if model in self.jobs:
                     self.jobs[model]["total"] = total
             threading.Thread(target=self._watch, args=(model,), daemon=True).start()
             status = self.jobs[model]["proc"].wait()
-            complete = self._complete(model) if status == 0 else False
+            complete = (self._complete(model, self._patterns(model))
+                        if status == 0 else False)
             with self.lock:
                 if model not in self.jobs:
                     return
@@ -717,10 +761,10 @@ class DownloadManager:
 
 
 def _reclaimable_model_bytes(cfg) -> int:
-    """Disk size of the main model's weights while its port is up — what
+    """What the main model holds in memory while its port is up — what
     unloading it frees."""
     model = _main_model(cfg)
-    return hf.model_disk_bytes(cfg.hf_hub, model) if model else 0
+    return hf.resident_bytes(cfg.hf_hub, model) if model else 0
 
 
 def _unload_headroom(cfg, model, loaded) -> tuple[int, int]:
@@ -761,6 +805,7 @@ def _phollama_option(cfg, model) -> dict | None:
     the model has no GGUF weights; else whether it may serve them here,
     why not when it may not, and the release that would be used."""
     gguf = ("gguf" in model.lower() or model in models.GGUF_LORAS
+            or models.disk_quant(model) is not None
             or bool(hf.local_gguf_files(cfg.hf_hub, model)))
     if not gguf:
         return None
@@ -768,6 +813,19 @@ def _phollama_option(cfg, model) -> dict | None:
               else phollama.unavailable(cfg.phollama))
     return {"available": reason is None, "reason": reason,
             "version": phollama.VERSION}
+
+
+def _disk_option(cfg, model) -> dict | None:
+    """What the launch form needs for a disk model: the quantization it
+    runs and where its weights end and its memory begins; None for a model
+    that has to fit in memory as a whole."""
+    quant = models.disk_quant(model)
+    if not quant:
+        return None
+    return {"quant": quant,
+            "weights_bytes": hf.model_disk_bytes(cfg.hf_hub, model),
+            "resident_bytes": hf.resident_bytes(cfg.hf_hub, model),
+            "cache_mib": phollama.moe_cache_mib()}
 
 
 def _context_settings(cfg, model) -> dict:
@@ -789,10 +847,11 @@ def _context_settings(cfg, model) -> dict:
         "reclaimable_bytes": reclaimable,
         "is_loaded": model == loaded,
         "budget_available_bytes": available + reclaimable,
-        "weights_bytes": hf.model_disk_bytes(cfg.hf_hub, model),
+        "weights_bytes": hf.resident_bytes(cfg.hf_hub, model),
         "cache_limit_bytes": hf.memory_cache_limit(cfg.hf_hub, model, freed),
         "config_preview": clients.config_preview(cfg),
         "phollama": _phollama_option(cfg, model),
+        "disk": _disk_option(cfg, model),
     }
 
 

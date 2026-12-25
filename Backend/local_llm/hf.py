@@ -5,6 +5,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import queue
 import re
 import shutil
 import socket
@@ -18,7 +19,7 @@ from pathlib import Path
 
 import psutil
 
-from . import ui
+from . import models, ui
 
 # A local TUN proxy hands out fake IPs for *.huggingface.co / *.hf.co, on
 # which TLS dies. Resolve them via DoH (1.1.1.1) and pin the result.
@@ -32,6 +33,8 @@ _HUB = "https://huggingface.co"
 # MTP draft heads (a draft for --model-draft, never the model itself)
 _GGUF_SIDE_FILE = re.compile(r"imatrix|mmproj|(^|-)mtp-")
 _RANGED_MIN = 1 << 30   # files this big are fetched by _fetch_ranged
+_RANGED_STREAMS = 4     # and this many of them at once
+_note_lock = threading.Lock()
 
 
 def _doh(host: str):
@@ -50,7 +53,7 @@ def _gai(host, *a, **kw):
                 _pinned[host] = _doh(host)
             except Exception:
                 _pinned[host] = None
-        if _pinned[host]:
+        if _pinned.get(host):    # a stream may have cleared it in between
             return _orig_gai(_pinned[host], *a, **kw)
     return _orig_gai(host, *a, **kw)
 
@@ -120,16 +123,32 @@ def _repo_info(repo: str, token: str | None, revision: str | None = None) -> dic
         return None
 
 
-def fetch_stats(repo: str, token: str | None, revision: str | None = None) -> dict:
-    """Current downloads, likes and total repository size in bytes. Raises
+def _gguf_size(sizes: dict, quant: str | None) -> int:
+    """What a download of this repository adds up to: every file, or only
+    the shards of the GGUF quantization `quant` names."""
+    if not quant:
+        return sum(sizes.values())
+    files = [(name, size) for name, size in sizes.items()
+             if _is_model_gguf(name.rsplit("/", 1)[-1])]
+    group = gguf_group(gguf_groups(files), quant)
+    if group is None:
+        raise ValueError(f"no GGUF file matching '{quant}'")
+    return sum(sizes[name] for name in group[2])
+
+
+def fetch_stats(repo: str, token: str | None, revision: str | None = None,
+                quant: str | None = None) -> dict:
+    """Current downloads, likes and size in bytes — of the whole repository,
+    or of one GGUF quantization's shards when `quant` names them. Raises
     when the HF API is unreachable."""
     data = _repo_info(repo, token, revision)
     if data is None:
         raise OSError(f"Hugging Face API unreachable for {repo}")
+    sizes = {s.get("rfilename", ""): int(s.get("size") or 0)
+             for s in data.get("siblings", [])}
     return {"downloads": int(data.get("downloads") or 0),
             "likes": int(data.get("likes") or 0),
-            "size_bytes": sum(int(s.get("size") or 0)
-                              for s in data.get("siblings", []))}
+            "size_bytes": _gguf_size(sizes, quant)}
 
 
 def repo_size(repo: str, token: str | None, revision: str | None = None,
@@ -175,6 +194,26 @@ def gguf_groups(files):
            for base, (total, names) in groups.items()]
     out.sort(key=lambda t: -t[1])
     return out
+
+
+def gguf_group(groups, quant: str):
+    """The (label, total_bytes, [shard names]) whose label contains `quant`
+    (a quant name, a file name, any substring of one — the largest match
+    first), None when none does."""
+    q = quant.lower()
+    return next((g for g in groups if q in g[0].lower()), None)
+
+
+def disk_plan(model: str, token: str | None):
+    """None for a model that is fetched whole. For a disk model
+    (models.disk_quant): (allow_patterns, bytes) — the shard paths of its
+    one quantization and what they add up to; ([], 0) when the HF API is
+    unreachable or lists no such set."""
+    quant = models.disk_quant(model)
+    if not quant:
+        return None
+    group = gguf_group(gguf_groups(repo_gguf_files(model, token) or []), quant)
+    return (group[2], group[1]) if group else ([], 0)
 
 
 def gguf_set_complete(names) -> bool:
@@ -317,7 +356,10 @@ def _tail_matches(url: str, token: str | None, path: Path) -> bool:
     hashes we can't always predict (xet-backed files use an internal one),
     but bytes don't lie. A wrong-quant leftover of the same repo fails
     here, a torn tail too."""
-    n = path.stat().st_size
+    try:
+        n = path.stat().st_size
+    except OSError:            # adopted by another stream meanwhile
+        return False
     if n == 0:
         return False
     lo = max(0, n - 65536)
@@ -332,14 +374,33 @@ def _tail_matches(url: str, token: str | None, path: Path) -> bool:
             remote = r.read()
     except Exception:
         return False
-    with open(path, "rb") as f:
-        f.seek(lo)
-        return f.read(n - lo) == remote
+    try:
+        with open(path, "rb") as f:
+            f.seek(lo)
+            return f.read(n - lo) == remote
+    except OSError:
+        return False
+
+
+def _bytes_on_disk(path: Path) -> int:
+    """Its size, or -1 once it is gone: another stream may adopt a leftover
+    between the listing and the look."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return -1
+
+
+def _note(message: str) -> None:
+    """A line from a ranged fetch, whole even when its streams print together."""
+    with _note_lock:
+        print(message, flush=True)
 
 
 def _fetch_ranged(repo: str, name: str, size: int, sha: str,
                   token: str | None, hf_hub: Path,
-                  revision: str | None = None) -> None:
+                  revision: str | None = None,
+                  stop: threading.Event | None = None) -> None:
     """Fetch one big LFS file with plain Range requests straight into the
     hub cache layout (blobs/<sha> + snapshot symlink), resumable across
     runs and connection drops.
@@ -349,8 +410,9 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
     proxies (31MB in 10 minutes, seen 2026-10-28), and its uuid temp files
     are never resumed in a later run. Range requests are the same wire hub
     uses internally — chunk it ourselves: every stall re-requests from the
-    byte count on disk, a killed hub download's prefix is adopted, and the
-    sha256 is verified before the blob is linked into the snapshot."""
+    byte count on disk, a killed hub download's prefix is adopted, and
+    the sha256 is verified before the blob is linked into the snapshot.
+    A set `stop` ends the fetch at its next megabyte; the bytes stay."""
     url = f"{_HUB}/{repo}/resolve/{revision or 'main'}/{name}"
     blobs = model_dir(hf_hub, repo) / "blobs"
     blob, part = blobs / sha, blobs / (sha + ".ranged")
@@ -371,14 +433,25 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
     # in the name is not always the lfs sha256 (xet-backed files hash
     # differently), so candidates are proven by content (_tail_matches)
     # and only a bigger-than-ours prefix is worth taking
-    for left in sorted(blobs.glob("*.incomplete"),
-                       key=lambda p: p.stat().st_size, reverse=True):
-        if left.stat().st_size <= have_now:
+    for left in sorted(blobs.glob("*.incomplete"), key=_bytes_on_disk,
+                       reverse=True):
+        left_size = _bytes_on_disk(left)
+        if left_size < 0:
+            continue
+        if left_size <= have_now:
             break   # sorted desc — nothing bigger remains
         if _tail_matches(url, token, left):
-            os.replace(left, part)
+            try:
+                os.replace(left, part)
+            except FileNotFoundError:
+                continue    # a stream of the same set took it meanwhile
             break
     refetched = False
+
+    def let_go():
+        if stop is not None and stop.is_set():
+            raise SystemExit(f"   {name}: stopped — finished bytes are kept")
+
     while True:
         have = part.stat().st_size if part.exists() else 0
         digest = hashlib.sha256()
@@ -386,10 +459,11 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
             with open(part, "rb") as f:
                 for b in iter(lambda: f.read(1 << 22), b""):
                     digest.update(b)
-            print(f"   ⬇ ranged {name.rsplit('/', 1)[-1]}: resuming"
-                  f" from {have / 2**30:.1f}GiB", flush=True)
+            _note(f"   ⬇ ranged {name.rsplit('/', 1)[-1]}: resuming"
+                  f" from {have / 2**30:.1f}GiB")
         failures, last_note = 0, 0.0
         while have < size:
+            let_go()
             headers = {"Range": f"bytes={have}-"}
             if token:
                 headers["Authorization"] = f"Bearer {token}"
@@ -399,7 +473,11 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
                         open(part, "ab") as f:
                     if r.status != 206:
                         raise OSError(f"HTTP {r.status} for a Range request")
-                    while chunk := r.read(1 << 20):
+                    while True:
+                        let_go()
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
                         f.write(chunk)
                         have += len(chunk)
                         digest.update(chunk)
@@ -407,9 +485,9 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
                         now = time.monotonic()
                         if now - last_note > 30:
                             last_note = now
-                            print(f"   ⬇ ranged {name.rsplit('/', 1)[-1]}:"
+                            _note(f"   ⬇ ranged {name.rsplit('/', 1)[-1]}:"
                                   f" {have * 100 / size:5.1f}%"
-                                  f" ({have / 2**30:.0f}GiB)", flush=True)
+                                  f" ({have / 2**30:.0f}GiB)")
             except KeyboardInterrupt:
                 raise       # the .ranged part survives pruning and resumes
             except Exception:                   # noqa: BLE001 — flaky wire
@@ -429,8 +507,8 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
                              " advertised hash")
         refetched = True
         part.unlink(missing_ok=True)
-        print(f"   {name.rsplit('/', 1)[-1]}: sha256 mismatch on the"
-              " resumed prefix — refetching from scratch", flush=True)
+        _note(f"   {name.rsplit('/', 1)[-1]}: sha256 mismatch on the"
+              " resumed prefix — refetching from scratch")
     os.replace(part, blob)
     ref = model_dir(hf_hub, repo) / "refs" / "main"
     commit = (revision if revision else
@@ -443,6 +521,56 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
     link.parent.mkdir(parents=True, exist_ok=True)
     if not link.is_symlink():
         os.symlink(os.path.relpath(blob, link.parent), link)
+
+
+def _fetch_ranged_together(files, repo: str, token: str | None, hf_hub: Path,
+                           revision: str | None = None,
+                           streams: int = _RANGED_STREAMS) -> None:
+    """_fetch_ranged over what _ranged_files answers — (name, size, sha256)
+    — at once, the largest first, on at most `streams` connections. One
+    connection leaves about a third of a 25 MB/s line unused (15.7 MB/s
+    alone, 23.6 over four; 2026-12-25) and a shard set has nothing else to
+    fill it with; the hub's own eight have choked behind TUN proxies. A
+    stream that fails does not stop the others — their bytes are worth the
+    same — and its error is raised once they have all ended."""
+    order = sorted(files, key=lambda file: file[1], reverse=True)
+
+    def args(file):
+        return (repo, *file, token, hf_hub, revision)
+
+    if len(order) == 1:
+        _fetch_ranged(*args(order[0]))
+        return
+    pending = queue.Queue()
+    for file in order:
+        pending.put(file)
+    stop = threading.Event()
+    failures = []
+
+    def stream():
+        while not stop.is_set():
+            try:
+                job = pending.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                _fetch_ranged(*args(job), stop=stop)
+            except BaseException as exc:    # noqa: BLE001 — raised below
+                failures.append(exc)
+
+    threads = [threading.Thread(target=stream, daemon=True)
+               for _ in range(min(streams, len(order)))]
+    for thread in threads:
+        thread.start()
+    try:
+        while any(thread.is_alive() for thread in threads):
+            for thread in threads:
+                thread.join(timeout=1)
+    except KeyboardInterrupt:
+        stop.set()        # every stream lets go at its next megabyte
+        raise
+    if failures:
+        raise failures[0]
 
 
 def _fetch_lock(md: Path):
@@ -516,10 +644,11 @@ def download(repo: str, token: str | None = None, hf_hub: Path | None = None,
     lock = _fetch_lock(model_dir)   # one fetcher per repo, any exit releases
     # resumable shards first — they adopt hub's *.incomplete leftovers as
     # resume prefixes, so this must run before _prune_partials sweeps them
-    for name, size, sha in _ranged_files(info, allow_patterns):
+    ranged = _ranged_files(info, allow_patterns)
+    for name, _size, _sha in sorted(ranged, key=lambda f: f[1], reverse=True):
         ui.info(f"{name.rsplit('/', 1)[-1]}: resumable fetch — connection"
                 " drops continue from the bytes already on disk")
-        _fetch_ranged(repo, name, size, sha, token, hf_hub, revision)
+    _fetch_ranged_together(ranged, repo, token, hf_hub, revision)
     freed = _prune_partials(model_dir / "blobs")
     if freed > 1024 * 1024:
         ui.info(f"pruned stale partials from previous attempts: {ui.human_bytes(freed)}")
@@ -636,36 +765,40 @@ def is_cached(hf_hub: Path, repo: str) -> bool:
     return bool(gg) and all(p.exists() for p in gg)
 
 
-def local_gguf_files(hf_hub: Path, repo: str):
-    """[(file name, bytes)] of servable .gguf files in the local snapshot
-    with live links — subdirs included, side files excluded."""
+def local_gguf_paths(hf_hub: Path, repo: str) -> list[Path]:
+    """The servable .gguf files in the local snapshot, live links only and
+    in shard order — subdirs included, side files excluded. Every real
+    .gguf part starts with the container magic; a raced/corrupt blob must
+    not be served."""
     out = []
     for snap in (model_dir(hf_hub, repo) / "snapshots").glob("*"):
         if not snap.is_dir():
             continue
-        for f in snap.rglob("*.gguf"):
+        for f in sorted(snap.rglob("*.gguf")):
             if not _is_model_gguf(f.name):
                 continue
             try:
-                if f.exists():   # broken symlink -> skip, stat follows it
-                    with open(f, "rb") as fh:
-                        # every real .gguf part starts with the container
-                        # magic; a raced/corrupt blob must not be served
-                        if fh.read(4) != b"GGUF":
-                            continue
-                    out.append((f.name, f.stat().st_size))
+                with open(f, "rb") as fh:
+                    if f.exists() and fh.read(4) == b"GGUF":   # broken link -> skip
+                        out.append(f)
             except OSError:
                 continue
     return out
 
 
+def local_gguf_files(hf_hub: Path, repo: str):
+    """[(file name, bytes)] of servable .gguf files in the local snapshot
+    with live links — subdirs included, side files excluded."""
+    return [(f.name, f.stat().st_size) for f in local_gguf_paths(hf_hub, repo)]
+
+
 def gguf_local_path(hf_hub: Path, repo: str, prefer: str | None = None) -> Path | None:
     """Path of the .gguf to serve: the `prefer` group when given (label
     from gguf_groups), else the largest group; first shard of a split set."""
-    files = local_gguf_files(hf_hub, repo)
-    if not files:
+    paths = local_gguf_paths(hf_hub, repo)
+    if not paths:
         return None
-    groups = gguf_groups(files)          # largest total first
+    groups = gguf_groups([(p.name, p.stat().st_size) for p in paths])   # largest first
     names = None
     if prefer:
         stem = prefer[:-len(".gguf")] if prefer.endswith(".gguf") else prefer
@@ -674,13 +807,7 @@ def gguf_local_path(hf_hub: Path, repo: str, prefer: str | None = None) -> Path 
     if names is None:
         names = groups[0][2]
     want = {n.rsplit("/", 1)[-1] for n in names}   # match on base names
-    for snap in (model_dir(hf_hub, repo) / "snapshots").glob("*"):
-        if not snap.is_dir():
-            continue
-        for f in sorted(snap.rglob("*.gguf")):
-            if f.name in want:           # sorted: shard -00001 first
-                return f
-    return None
+    return next((p for p in paths if p.name in want), None)   # shard -00001 first
 
 
 def _dir_size(root: Path, hub: Path) -> int:
@@ -723,6 +850,22 @@ def model_disk_bytes(hf_hub: Path, repo: str) -> int:
     0 when not on disk — the crash guard's 'weights are this big' number."""
     d = model_dir(hf_hub, repo)
     return _dir_size(d, hf_hub) if d.is_dir() else 0
+
+
+def resident_bytes(hf_hub: Path, repo: str, cache_bytes: int | None = None) -> int:
+    """Bytes a load of `repo` keeps in memory, 0 when it is not on disk:
+    its weights — or, for a disk model, the tensors Phollama does not
+    stream (everything but the experts) plus an expert cache of
+    `cache_bytes` (Phollama's own size for one when not given)."""
+    weights = model_disk_bytes(hf_hub, repo)
+    if not weights or not models.disk_quant(repo):
+        return weights
+    from . import phollama   # lazy: a model that fits never gets this far
+    from .llamacpp import gguf_tensor_bytes
+    streamed = sum(size for path in local_gguf_paths(hf_hub, repo)
+                   for name, size in gguf_tensor_bytes(path) if "_exps" in name)
+    cache = phollama.moe_cache_bytes() if cache_bytes is None else cache_bytes
+    return max(0, weights - streamed) + cache
 
 
 # Diffusion checkpoints (MFLUX): a diffusers model_index.json, or the
@@ -1017,9 +1160,10 @@ def measured_speeds(home: Path) -> dict[str, float]:
 
 
 def memory_cache_limit(hf_hub: Path, repo: str, reclaimable_bytes: int = 0):
-    """Prompt-cache bytes that fit available + reclaimed RAM after weights and reserve."""
+    """Prompt-cache bytes that fit available + reclaimed RAM after what the
+    load keeps in memory and the reserve."""
     available = psutil.virtual_memory().available + reclaimable_bytes
-    weights = model_disk_bytes(hf_hub, repo)
+    weights = resident_bytes(hf_hub, repo)
     reserve = max(2 * 1024**3, int(available * 0.10))
     return max(0, available - reserve - weights)
 

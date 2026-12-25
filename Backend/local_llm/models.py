@@ -1,5 +1,6 @@
 """Model knowledge: repo-name parsing, RAM estimates and the hardware-fit score."""
 import math
+import os
 import re
 
 # GGUF LoRA adapters are not standalone models: the user-facing repo is
@@ -13,6 +14,33 @@ GGUF_LORAS = {
         "quant": "Q8_0",
     },
 }
+
+# GGUF checkpoints whose weights exceed any Mac's memory. Phollama serves
+# them by streaming the experts from the file, so what has to fit is
+# everything else. repo -> the quantization to fetch: a file-name stem, its
+# shards are the whole download. The first entry is the one Phollama's own
+# release notes recipe names.
+DISK_MODELS = {
+    "unsloth/DeepSeek-V4.1-Flash-1214-GGUF": "UD-IQ2_XXS",
+}
+
+
+def disk_models() -> dict:
+    """DISK_MODELS plus what OLLMLX_DISK_MODELS adds: `org/repo:QUANT`,
+    comma-separated. An entry without both parts is skipped."""
+    extra = {}
+    for item in os.environ.get("OLLMLX_DISK_MODELS", "").split(","):
+        repo, _sep, quant = item.strip().partition(":")
+        if "/" in repo and quant:
+            extra[repo] = quant
+    return {**DISK_MODELS, **extra}
+
+
+def disk_quant(model: str) -> str | None:
+    """The quantization `model` runs from disk with, None for a model that
+    has to fit in memory as a whole."""
+    return disk_models().get(model)
+
 
 # what to recommend on a machine with at least this much RAM (GB)
 _FITS_RAM = (
