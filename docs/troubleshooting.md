@@ -67,6 +67,9 @@ an app restart too (README, *Models*). If a gated model fails with an
 authorization error, accept its license on huggingface.co and save the token in
 **Tools → Sign in…** first (the token is validated before it is stored).
 
+A download holds an idle Mac awake until it ends. A closed lid sleeps the Mac
+all the same; the download continues from the same byte when it wakes.
+
 ### A model does not fit in RAM
 
 **Symptom.** The catalog does not list a large model, or a load is refused with a

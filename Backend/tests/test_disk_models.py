@@ -276,12 +276,15 @@ class DownloadTests(TempHub):
                 patch.object(hf, "is_cached", return_value=False), \
                 patch.object(widget.shutil, "disk_usage",
                              lambda _p: SimpleNamespace(free=500 * GB)), \
-                patch.object(widget.subprocess, "Popen", return_value=SimpleNamespace(wait=lambda: 0)) as popen, \
+                patch.object(widget.subprocess, "Popen",
+                             return_value=SimpleNamespace(pid=4242, wait=lambda: 0)) as popen, \
                 idle:
             status, body = self.manager.start(BIG)
         self.assertEqual((status, body), (202, {"downloading": BIG}))
-        argv = popen.call_args.args[0]
+        argv = popen.call_args_list[0].args[0]
         self.assertEqual(argv[2:5], ["local_llm.download_worker", BIG, str(self.hub)])
+        # the set takes hours: an idle Mac stays awake for exactly as long as the worker runs
+        self.assertEqual(popen.call_args_list[1].args[0], ["caffeinate", "-i", "-w", "4242"])
         self.assertEqual(json.loads(spec.read_text()), {"allow_patterns": SHARDS})
         self.assertEqual(self.manager.jobs[BIG]["total"], 280 * GB)
 
@@ -289,11 +292,12 @@ class DownloadTests(TempHub):
         idle = patch.object(widget.threading, "Thread", lambda **_kw: SimpleNamespace(start=lambda: None))
         with patch.object(hf, "is_cached", return_value=True), \
                 patch.object(hf, "missing_files", return_value=["a"]) as missing, \
-                patch.object(widget.subprocess, "Popen", return_value=SimpleNamespace(wait=lambda: 0)) as popen, \
+                patch.object(widget.subprocess, "Popen",
+                             return_value=SimpleNamespace(pid=4242, wait=lambda: 0)) as popen, \
                 idle:
             status, _body = self.manager.start(MODEL)
         self.assertEqual(status, 202)
-        self.assertEqual(len(popen.call_args.args[0]), 5)        # no spec file
+        self.assertEqual(len(popen.call_args_list[0].args[0]), 5)        # no spec file
         missing.assert_called_once_with(self.hub, MODEL, None, patterns=None)
 
     def test_a_download_the_disk_cannot_hold_is_refused_before_it_starts(self):

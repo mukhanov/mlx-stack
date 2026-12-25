@@ -5,6 +5,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import queue
 import re
 import shutil
 import socket
@@ -32,6 +33,8 @@ _HUB = "https://huggingface.co"
 # MTP draft heads (a draft for --model-draft, never the model itself)
 _GGUF_SIDE_FILE = re.compile(r"imatrix|mmproj|(^|-)mtp-")
 _RANGED_MIN = 1 << 30   # files this big are fetched by _fetch_ranged
+_RANGED_STREAMS = 4     # and this many of them at once
+_note_lock = threading.Lock()
 
 
 def _doh(host: str):
@@ -50,7 +53,7 @@ def _gai(host, *a, **kw):
                 _pinned[host] = _doh(host)
             except Exception:
                 _pinned[host] = None
-        if _pinned[host]:
+        if _pinned.get(host):    # a stream may have cleared it in between
             return _orig_gai(_pinned[host], *a, **kw)
     return _orig_gai(host, *a, **kw)
 
@@ -353,7 +356,10 @@ def _tail_matches(url: str, token: str | None, path: Path) -> bool:
     hashes we can't always predict (xet-backed files use an internal one),
     but bytes don't lie. A wrong-quant leftover of the same repo fails
     here, a torn tail too."""
-    n = path.stat().st_size
+    try:
+        n = path.stat().st_size
+    except OSError:            # adopted by another stream meanwhile
+        return False
     if n == 0:
         return False
     lo = max(0, n - 65536)
@@ -368,14 +374,33 @@ def _tail_matches(url: str, token: str | None, path: Path) -> bool:
             remote = r.read()
     except Exception:
         return False
-    with open(path, "rb") as f:
-        f.seek(lo)
-        return f.read(n - lo) == remote
+    try:
+        with open(path, "rb") as f:
+            f.seek(lo)
+            return f.read(n - lo) == remote
+    except OSError:
+        return False
+
+
+def _bytes_on_disk(path: Path) -> int:
+    """Its size, or -1 once it is gone: another stream may adopt a leftover
+    between the listing and the look."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return -1
+
+
+def _note(message: str) -> None:
+    """A line from a ranged fetch, whole even when its streams print together."""
+    with _note_lock:
+        print(message, flush=True)
 
 
 def _fetch_ranged(repo: str, name: str, size: int, sha: str,
                   token: str | None, hf_hub: Path,
-                  revision: str | None = None) -> None:
+                  revision: str | None = None,
+                  stop: threading.Event | None = None) -> None:
     """Fetch one big LFS file with plain Range requests straight into the
     hub cache layout (blobs/<sha> + snapshot symlink), resumable across
     runs and connection drops.
@@ -385,8 +410,9 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
     proxies (31MB in 10 minutes, seen 2026-10-28), and its uuid temp files
     are never resumed in a later run. Range requests are the same wire hub
     uses internally — chunk it ourselves: every stall re-requests from the
-    byte count on disk, a killed hub download's prefix is adopted, and the
-    sha256 is verified before the blob is linked into the snapshot."""
+    byte count on disk, a killed hub download's prefix is adopted, and
+    the sha256 is verified before the blob is linked into the snapshot.
+    A set `stop` ends the fetch at its next megabyte; the bytes stay."""
     url = f"{_HUB}/{repo}/resolve/{revision or 'main'}/{name}"
     blobs = model_dir(hf_hub, repo) / "blobs"
     blob, part = blobs / sha, blobs / (sha + ".ranged")
@@ -407,14 +433,25 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
     # in the name is not always the lfs sha256 (xet-backed files hash
     # differently), so candidates are proven by content (_tail_matches)
     # and only a bigger-than-ours prefix is worth taking
-    for left in sorted(blobs.glob("*.incomplete"),
-                       key=lambda p: p.stat().st_size, reverse=True):
-        if left.stat().st_size <= have_now:
+    for left in sorted(blobs.glob("*.incomplete"), key=_bytes_on_disk,
+                       reverse=True):
+        left_size = _bytes_on_disk(left)
+        if left_size < 0:
+            continue
+        if left_size <= have_now:
             break   # sorted desc — nothing bigger remains
         if _tail_matches(url, token, left):
-            os.replace(left, part)
+            try:
+                os.replace(left, part)
+            except FileNotFoundError:
+                continue    # a stream of the same set took it meanwhile
             break
     refetched = False
+
+    def let_go():
+        if stop is not None and stop.is_set():
+            raise SystemExit(f"   {name}: stopped — finished bytes are kept")
+
     while True:
         have = part.stat().st_size if part.exists() else 0
         digest = hashlib.sha256()
@@ -422,10 +459,11 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
             with open(part, "rb") as f:
                 for b in iter(lambda: f.read(1 << 22), b""):
                     digest.update(b)
-            print(f"   ⬇ ranged {name.rsplit('/', 1)[-1]}: resuming"
-                  f" from {have / 2**30:.1f}GiB", flush=True)
+            _note(f"   ⬇ ranged {name.rsplit('/', 1)[-1]}: resuming"
+                  f" from {have / 2**30:.1f}GiB")
         failures, last_note = 0, 0.0
         while have < size:
+            let_go()
             headers = {"Range": f"bytes={have}-"}
             if token:
                 headers["Authorization"] = f"Bearer {token}"
@@ -435,7 +473,11 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
                         open(part, "ab") as f:
                     if r.status != 206:
                         raise OSError(f"HTTP {r.status} for a Range request")
-                    while chunk := r.read(1 << 20):
+                    while True:
+                        let_go()
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
                         f.write(chunk)
                         have += len(chunk)
                         digest.update(chunk)
@@ -443,9 +485,9 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
                         now = time.monotonic()
                         if now - last_note > 30:
                             last_note = now
-                            print(f"   ⬇ ranged {name.rsplit('/', 1)[-1]}:"
+                            _note(f"   ⬇ ranged {name.rsplit('/', 1)[-1]}:"
                                   f" {have * 100 / size:5.1f}%"
-                                  f" ({have / 2**30:.0f}GiB)", flush=True)
+                                  f" ({have / 2**30:.0f}GiB)")
             except KeyboardInterrupt:
                 raise       # the .ranged part survives pruning and resumes
             except Exception:                   # noqa: BLE001 — flaky wire
@@ -465,8 +507,8 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
                              " advertised hash")
         refetched = True
         part.unlink(missing_ok=True)
-        print(f"   {name.rsplit('/', 1)[-1]}: sha256 mismatch on the"
-              " resumed prefix — refetching from scratch", flush=True)
+        _note(f"   {name.rsplit('/', 1)[-1]}: sha256 mismatch on the"
+              " resumed prefix — refetching from scratch")
     os.replace(part, blob)
     ref = model_dir(hf_hub, repo) / "refs" / "main"
     commit = (revision if revision else
@@ -479,6 +521,56 @@ def _fetch_ranged(repo: str, name: str, size: int, sha: str,
     link.parent.mkdir(parents=True, exist_ok=True)
     if not link.is_symlink():
         os.symlink(os.path.relpath(blob, link.parent), link)
+
+
+def _fetch_ranged_together(files, repo: str, token: str | None, hf_hub: Path,
+                           revision: str | None = None,
+                           streams: int = _RANGED_STREAMS) -> None:
+    """_fetch_ranged over what _ranged_files answers — (name, size, sha256)
+    — at once, the largest first, on at most `streams` connections. One
+    connection leaves about a third of a 25 MB/s line unused (15.7 MB/s
+    alone, 23.6 over four; 2026-12-25) and a shard set has nothing else to
+    fill it with; the hub's own eight have choked behind TUN proxies. A
+    stream that fails does not stop the others — their bytes are worth the
+    same — and its error is raised once they have all ended."""
+    order = sorted(files, key=lambda file: file[1], reverse=True)
+
+    def args(file):
+        return (repo, *file, token, hf_hub, revision)
+
+    if len(order) == 1:
+        _fetch_ranged(*args(order[0]))
+        return
+    pending = queue.Queue()
+    for file in order:
+        pending.put(file)
+    stop = threading.Event()
+    failures = []
+
+    def stream():
+        while not stop.is_set():
+            try:
+                job = pending.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                _fetch_ranged(*args(job), stop=stop)
+            except BaseException as exc:    # noqa: BLE001 — raised below
+                failures.append(exc)
+
+    threads = [threading.Thread(target=stream, daemon=True)
+               for _ in range(min(streams, len(order)))]
+    for thread in threads:
+        thread.start()
+    try:
+        while any(thread.is_alive() for thread in threads):
+            for thread in threads:
+                thread.join(timeout=1)
+    except KeyboardInterrupt:
+        stop.set()        # every stream lets go at its next megabyte
+        raise
+    if failures:
+        raise failures[0]
 
 
 def _fetch_lock(md: Path):
@@ -552,10 +644,11 @@ def download(repo: str, token: str | None = None, hf_hub: Path | None = None,
     lock = _fetch_lock(model_dir)   # one fetcher per repo, any exit releases
     # resumable shards first — they adopt hub's *.incomplete leftovers as
     # resume prefixes, so this must run before _prune_partials sweeps them
-    for name, size, sha in _ranged_files(info, allow_patterns):
+    ranged = _ranged_files(info, allow_patterns)
+    for name, _size, _sha in sorted(ranged, key=lambda f: f[1], reverse=True):
         ui.info(f"{name.rsplit('/', 1)[-1]}: resumable fetch — connection"
                 " drops continue from the bytes already on disk")
-        _fetch_ranged(repo, name, size, sha, token, hf_hub, revision)
+    _fetch_ranged_together(ranged, repo, token, hf_hub, revision)
     freed = _prune_partials(model_dir / "blobs")
     if freed > 1024 * 1024:
         ui.info(f"pruned stale partials from previous attempts: {ui.human_bytes(freed)}")

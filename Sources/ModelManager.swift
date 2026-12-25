@@ -920,10 +920,13 @@ struct ModelManagerView: View {
     }
 
     /// One comparator for both tables. Missing values sink to the end in
-    /// both directions; favorites stay pinned on top of Downloaded.
+    /// both directions; on Downloaded a model being downloaded is the first
+    /// row — for hours it is what the user is watching — and the favorites
+    /// stay pinned under it.
     private func ordered(_ rows: [ModelInfo], pinFavorites: Bool) -> [ModelInfo] {
         rows.sorted { a, b in
             if pinFavorites {
+                if a.downloading != b.downloading { return a.downloading }
                 let af = a.favorite ?? false, bf = b.favorite ?? false
                 if af != bf { return af }
             }

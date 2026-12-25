@@ -1,6 +1,11 @@
 """The Hugging Face layer that is pure logic: what one repository listing
-answers, and how much of a model is on disk."""
+answers, how much of a model is on disk, and how its big shards share
+the wire."""
+import contextlib
+import io
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -22,6 +27,108 @@ INFO = {"downloads": 7, "likes": 3, "siblings": [
     {"rfilename": "mmproj-f16.gguf", "size": 1 * GB, "lfs": {"sha256": "ddd"}},
     {"rfilename": "mtp-Qwen.gguf", "size": 1 * GB, "lfs": {"sha256": "eee"}},
 ]}
+
+
+class RangedStreamTests(unittest.TestCase):
+    """Several big files at once: four connections, the largest first, and a
+    stream that fails takes nobody with it."""
+    SIZES = (5, 46, 46, 45, 15, 125)        # GiB, as a six-shard set lays them out
+    FILES = [(f"part-{i}", size * GB, f"{i:064x}") for i, size in enumerate(SIZES)]
+
+    def together(self, files=None):
+        hf._fetch_ranged_together(self.FILES if files is None else files,
+                                  "org/repo", None, Path("/hub"))
+
+    def test_four_shards_go_at_once_and_the_largest_four_are_the_first(self):
+        started, live, peak = [], [], 0
+        gate = threading.Event()            # opens once four streams have arrived
+        seen = threading.Lock()
+
+        def fetch(_repo, name, size, *_rest, **_kw):
+            nonlocal peak
+            with seen:
+                started.append((name, size))
+                live.append(name)
+                peak = max(peak, len(live))
+                if len(live) >= 4:
+                    gate.set()
+            gate.wait(5)
+            time.sleep(0.02)
+            with seen:
+                live.remove(name)
+
+        with patch.object(hf, "_fetch_ranged", fetch):
+            self.together()
+        self.assertEqual(peak, 4)
+        self.assertEqual(sorted(started[:4]), sorted([
+            ("part-5", 125 * GB), ("part-1", 46 * GB), ("part-2", 46 * GB),
+            ("part-3", 45 * GB)]))
+        self.assertEqual([name for name, _size in started[4:]], ["part-4", "part-0"])
+
+    def test_a_stream_that_fails_is_raised_after_the_others_have_finished(self):
+        done = []
+
+        def fetch(_repo, name, *_rest, **_kw):
+            time.sleep(0.01)
+            if name == "part-5":
+                raise SystemExit("sha256 mismatch after the ranged fetch")
+            done.append(name)
+
+        with patch.object(hf, "_fetch_ranged", fetch):
+            with self.assertRaisesRegex(SystemExit, "sha256 mismatch"):
+                self.together()
+        self.assertEqual(sorted(done), ["part-0", "part-1", "part-2", "part-3", "part-4"])
+
+    def test_a_lone_file_is_fetched_on_the_calling_thread(self):
+        seen = []
+        with patch.object(hf, "_fetch_ranged",
+                          lambda *args, **kw: seen.append((threading.current_thread(), kw))):
+            self.together(self.FILES[:1])
+        self.assertEqual(seen, [(threading.main_thread(), {})])
+
+    def test_a_stopped_stream_touches_no_wire_and_keeps_its_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hub = Path(tmp)
+            blobs = hf.model_dir(hub, "org/repo") / "blobs"
+            blobs.mkdir(parents=True)
+            part = blobs / ("a" * 64 + ".ranged")
+            part.write_bytes(b"x" * 4096)       # what the run before left
+            stop = threading.Event()
+            stop.set()
+            with patch.object(hf.urllib.request, "urlopen") as wire:
+                with self.assertRaisesRegex(SystemExit, "stopped"):
+                    hf._fetch_ranged("org/repo", "model.gguf", 1 << 40, "a" * 64,
+                                     None, hub, stop=stop)
+            wire.assert_not_called()
+            self.assertEqual(part.read_bytes(), b"x" * 4096)
+
+    def test_a_stream_lets_go_at_its_next_megabyte(self):
+        stop = threading.Event()
+
+        class Wire:
+            status = 206
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def read(self, _n):
+                stop.set()                      # the main thread was interrupted
+                return b"x" * (1 << 20)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            hub = Path(tmp)
+            part = hf.model_dir(hub, "org/repo") / "blobs" / ("a" * 64 + ".ranged")
+            with patch.object(hf.urllib.request, "urlopen",
+                              side_effect=lambda *_a, **_kw: Wire()) as wire, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(SystemExit, "stopped"):
+                    hf._fetch_ranged("org/repo", "model.gguf", 8 << 20, "a" * 64,
+                                     None, hub, stop=stop)
+            self.assertEqual(wire.call_count, 1)
+            self.assertEqual(part.read_bytes(), b"x" * (1 << 20))
 
 
 class RepositoryListingTests(unittest.TestCase):

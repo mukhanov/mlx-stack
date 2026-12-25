@@ -14,6 +14,12 @@
   first checkpoint is `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` at `UD-IQ2_XXS`
   (280 GiB); `OLLMLX_DISK_MODELS=org/repo:QUANT,…` names more. Phollama's
   `--moe-cache-aware` is not used: it biases routing towards cached experts.
+- Downloads: a model being downloaded is the first row of **Downloaded**, and
+  an idle Mac stays awake until its download ends — a closed lid still sleeps
+  it, and the download continues when it wakes. The files of 1 GiB and up are
+  fetched four at a time, the largest first: one connection left about a third
+  of a 25 MB/s line unused (15.7 MB/s alone, 23.6 over four, 2026-12-25), and
+  the app's own downloader reached 26 MB/s with the four.
 
 **Not exercised:** a checkpoint larger than memory on the development Mac. The
 streaming mode was run there on a 36 GB model that fits — the stack came up and

@@ -551,6 +551,15 @@ class DownloadManager:
             self._save()
             return
         self.jobs[model]["proc"] = proc
+        # A shard set runs for hours; asleep, the Mac would hold the rest
+        # of it back until someone came back. The assertion lives as long
+        # as the worker — a paused one too, until it is resumed or cancelled.
+        try:
+            subprocess.Popen(["caffeinate", "-i", "-w", str(proc.pid)],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
         self.jobs[model].setdefault("paused", False)
         threading.Thread(target=self._run, args=(model,), daemon=True).start()
 
